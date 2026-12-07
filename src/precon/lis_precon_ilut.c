@@ -247,7 +247,7 @@ LIS_INT lis_precon_update_ilut_frozen(
         return LIS_ERR_NOT_IMPLEMENTED;
 
     if( solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
-        precon->half!=NULL )
+        precon->half!=NULL || precon->bptr!=NULL )
     {
         return LIS_ERR_NOT_IMPLEMENTED;
     }
@@ -739,6 +739,12 @@ LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	lenu,lenl,col,jpos,jrow,upos;
 	LIS_INT	*jbuf,*iw;
 	LIS_PRECON_ROW_SOURCE *rows,*row;
+
+	if( solver->A->matrix_type==LIS_MATRIX_CSR &&
+	    solver->precon_half_mode==LIS_PRECON_HALF_OFF )
+	{
+		return lis_precon_create_ilutblk(solver,precon,0.0);
+	}
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -1585,6 +1591,8 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,0);
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolve_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,my_rank,is,ie;
@@ -1831,6 +1839,8 @@ LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,1);
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolveh_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT is,ie,my_rank,nprocs;

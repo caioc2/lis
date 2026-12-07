@@ -911,6 +911,7 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_INT **index;
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
+	void *chunk;
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
@@ -971,6 +972,11 @@ struct LIS_PRECON_STRUCT
 	LIS_INT ilutp_symbolic_factor;
 	LIS_INT ilutp_symbolic_valid;
 	struct LIS_ILUTP_REUSE_STRUCT *ilutp_reuse;
+
+	LIS_INT *bptr;
+	LIS_INT *bindex;
+	LIS_INT *rptr;
+	LIS_INT *rindex;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
