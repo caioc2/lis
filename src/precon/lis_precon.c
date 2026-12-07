@@ -92,7 +92,8 @@ LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_create_ilut, lis_precon_create_bjacobi,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
-        lis_precon_create_mfamg_ilutp
+        lis_precon_create_mfamg_ilutp,
+        lis_precon_create_ilutras
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -103,6 +104,7 @@ LIS_PRECON_PSD_CREATE_XXX lis_precon_psd_create_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -114,6 +116,7 @@ LIS_PRECON_PSD_UPDATE_XXX lis_precon_psd_update_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_psd_update_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -123,7 +126,8 @@ LIS_PSOLVE_XXX lis_psolve_xxx[] = {
         lis_psolve_sainv,    lis_psolve_saamg,  lis_psolve_iluc,
         lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds,
         lis_psolve_mfamg,
-        lis_psolve_mfamg_ilutp
+        lis_psolve_mfamg_ilutp,
+        lis_psolve_ilutblk
 };
 
 LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
@@ -132,7 +136,8 @@ LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
         lis_psolveh_sainv,    lis_psolveh_saamg,  lis_psolveh_iluc,
         lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds,
         lis_psolve_builtin_unavailable,
-        lis_psolve_builtin_unavailable
+        lis_psolve_builtin_unavailable,
+        lis_psolveh_ilutblk
 };
 
 LIS_PRECON_REGISTER *precon_register_top = NULL;
@@ -1069,6 +1074,9 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
             case LIS_PRECON_TYPE_BJACOBI:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
+            case LIS_PRECON_TYPE_ILUTRAS:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
             default:
                 err = lis_precon_psd_create_xxx[precon_type](solver,*precon);
         }
@@ -1149,6 +1157,9 @@ LIS_INT lis_precon_psd_update(LIS_SOLVER solver, LIS_PRECON precon)
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
             case LIS_PRECON_TYPE_BJACOBI:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
+            case LIS_PRECON_TYPE_ILUTRAS:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
             default:
