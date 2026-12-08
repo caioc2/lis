@@ -5,7 +5,11 @@ else
 endif
 SUBDIRS = include src $(MAYBE_TEST)
 
-EXTRA_DIST = doc/Makefile \
+EXTRA_DIST = doc/ilutp.md \
+             doc/ilutp_contact_ccx_v2_benchmarks.md \
+             tools/run_native_ilutp_contact.py \
+             tools/test_run_native_ilutp_contact.py \
+             doc/Makefile \
              doc/double-double.eps \
              doc/irises_korin.eps \
              doc/lis-ug-en.tex \
@@ -648,3 +652,6 @@ man_MANS =   doc/man/man1/lsolve.1 \
 ACLOCAL_AMFLAGS = -I m4
 
 AUTOMAKE_OPTIONS = dist-zip
+
+EXTRA_DIST += tools/differential_schur_stdlib.py \
+              doc/ilutp-symbolic.md test/testilutp_symbolic.c

@@ -154,7 +154,7 @@ LIS_INT lis_bicgsafe(LIS_SOLVER solver)
 	LIS_SCALAR qsi, eta;
 	LIS_SCALAR tmp, tmpdot[5];
 	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
-	LIS_INT iter,maxiter,output,conv, maxiter_noimp,noimp_count;
+	LIS_INT err,iter,maxiter,output,conv, maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -196,9 +196,24 @@ LIS_INT lis_bicgsafe(LIS_SOLVER solver)
 	lis_solver_set_shadowresidual(solver,r,rtld);
 
 	time = lis_wtime();
-	lis_psolve(solver, r, mr);
+	err=lis_psolve(solver, r, mr);
+	if(err)
+	{
+		ptime += lis_wtime()-time;
+		solver->retcode=err;
+		solver->iter=0;
+		solver->ptime=ptime;
+		return err;
+	}
 	ptime += lis_wtime()-time;
-	lis_matvec(A,mr,amr);
+	err=lis_matvec(A,mr,amr);
+	if(err)
+	{
+		solver->retcode=err;
+		solver->iter=0;
+		solver->ptime=ptime;
+		return err;
+	}
 	lis_vector_dot(rtld,r,&rho_old);
 	lis_vector_copy(amr,ap);
 	lis_vector_copy(mr,p);
@@ -242,13 +257,28 @@ LIS_INT lis_bicgsafe(LIS_SOLVER solver)
 
 		/* mt  = M^-1 * t */
 		time = lis_wtime();
-		lis_psolve(solver, t, mt);
+		err=lis_psolve(solver, t, mt);
+		if(err)
+		{
+			ptime += lis_wtime()-time;
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 		ptime += lis_wtime()-time;
 
 		/* u    = mt + eta*beta*u */
 		/* au = A * u             */
 		lis_vector_xpay(mt,eta*beta,u);
-		lis_matvec(A,u,au);
+		err=lis_matvec(A,u,au);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* z = qsi*mr + eta*z - alpha*u */
 		lis_vector_scale(eta,z);
@@ -321,9 +351,24 @@ LIS_INT lis_bicgsafe(LIS_SOLVER solver)
 		/* mr  = M^-1 * r */
 		/* amr = A * mr   */
 		time = lis_wtime();
-		lis_psolve(solver, r, mr);
+		err=lis_psolve(solver, r, mr);
+		if(err)
+		{
+			ptime += lis_wtime()-time;
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 		ptime += lis_wtime()-time;
-		lis_matvec(A,mr,amr);
+		err=lis_matvec(A,mr,amr);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* p  = mr + beta*(p - u)    */
 		/* ap = amr + beta*(ap - au) */
@@ -358,8 +403,8 @@ LIS_INT lis_bicgsafe_quad(LIS_SOLVER solver)
 	LIS_QUAD_PTR alpha, beta, rho, rho_old;
 	LIS_QUAD_PTR qsi, eta;
 	LIS_QUAD_PTR tmp, tmpdot[5],one;
-	LIS_REAL bnrm2, nrm2, tol;
-	LIS_INT iter,maxiter,output,conv;
+	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
+	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -371,6 +416,9 @@ LIS_INT lis_bicgsafe_quad(LIS_SOLVER solver)
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
 	conv    = solver->options[LIS_OPTIONS_CONV_COND];
+	maxiter_noimp = solver->options[LIS_OPTIONS_MAXITER_NO_IMP];
+	noimp_count   = 0;
+	min_nrm2      = LIS_SCALAR_MAX;
 	ptime   = 0.0;
 
 
@@ -559,6 +607,24 @@ LIS_INT lis_bicgsafe_quad(LIS_SOLVER solver)
 			solver->ptime      = ptime;
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_SUCCESS;
+		}
+
+		if ( maxiter_noimp )
+		{
+			if ( min_nrm2 > nrm2 )
+			{
+				min_nrm2 = nrm2;
+				noimp_count = 0;
+			}
+			else if ( ++noimp_count > maxiter_noimp )
+			{
+				solver->retcode = LIS_MAXITER;
+				solver->iter = iter;
+				solver->resid = nrm2;
+				solver->ptime = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_MAXITER;
+			}
 		}
 
 		rho_old.hi[0] = rho.hi[0];
@@ -1078,7 +1144,7 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 	LIS_SCALAR qsi, eta;
 	LIS_SCALAR tmp, tmpdot[5];
 	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
-	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
+	LIS_INT err,iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -1120,11 +1186,33 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 
 	lis_solver_set_shadowresidual(solver,r,rtld);
 
-	lis_matvech(A,rtld,artld);
+	err=lis_matvech(A,rtld,artld);
+	if(err)
+	{
+		solver->retcode=err;
+		solver->iter=0;
+		solver->ptime=ptime;
+		return err;
+	}
 	time = lis_wtime();
-	lis_psolve(solver, r, mr);
+	err=lis_psolve(solver, r, mr);
+	if(err)
+	{
+		ptime += lis_wtime()-time;
+		solver->retcode=err;
+		solver->iter=0;
+		solver->ptime=ptime;
+		return err;
+	}
 	ptime += lis_wtime()-time;
-	lis_matvec(A,mr,amr);
+	err=lis_matvec(A,mr,amr);
+	if(err)
+	{
+		solver->retcode=err;
+		solver->iter=0;
+		solver->ptime=ptime;
+		return err;
+	}
 	lis_vector_dot(rtld,amr,&rho_old);
 	lis_vector_copy(amr,ap);
 	lis_vector_copy(mr,p);
@@ -1135,7 +1223,15 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 	{
 		/* map  = M^-1 * ap */
 		time = lis_wtime();
-		lis_psolve(solver, ap, map);
+		err=lis_psolve(solver, ap, map);
+		if(err)
+		{
+			ptime += lis_wtime()-time;
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 		ptime += lis_wtime()-time;
 
 		/* tmpdot[0] = <artld,map> */
@@ -1171,7 +1267,14 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 		lis_vector_scale(eta*beta,u);
 		lis_vector_axpy(qsi,map,u);
 		lis_vector_axpy(eta,my,u);
-		lis_matvec(A,u,au);
+		err=lis_matvec(A,u,au);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* z = qsi*mr + eta*z - alpha*u */
 		lis_vector_scale(eta,z);
@@ -1184,7 +1287,15 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 		lis_vector_axpy(qsi,amr,y);
 		lis_vector_axpy(-alpha,au,y);
 		time = lis_wtime();
-		lis_psolve(solver, y, my);
+		err=lis_psolve(solver, y, my);
+		if(err)
+		{
+			ptime += lis_wtime()-time;
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 		ptime += lis_wtime()-time;
 
 		/* x = x + alpha*p + z */
@@ -1218,7 +1329,14 @@ LIS_INT lis_bicrsafe(LIS_SOLVER solver)
 		/* rho = <rtld,amr> */
 		lis_vector_axpy(-alpha,map,mr);
 		lis_vector_axpy(-1.0,my,mr);
-		lis_matvec(A,mr,amr);
+		err=lis_matvec(A,mr,amr);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 		lis_vector_dot(rtld,amr,&rho);
 		if( rho==0.0 )
 		{
@@ -1281,8 +1399,8 @@ LIS_INT lis_bicrsafe_quad(LIS_SOLVER solver)
 	LIS_QUAD_PTR alpha, beta, rho, rho_old;
 	LIS_QUAD_PTR qsi, eta, one;
 	LIS_QUAD_PTR tmp, tmpdot[5];
-	LIS_REAL bnrm2, nrm2, tol;
-	LIS_INT iter,maxiter,output,conv;
+	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
+	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -1294,6 +1412,9 @@ LIS_INT lis_bicrsafe_quad(LIS_SOLVER solver)
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
 	conv    = solver->options[LIS_OPTIONS_CONV_COND];
+	maxiter_noimp = solver->options[LIS_OPTIONS_MAXITER_NO_IMP];
+	noimp_count   = 0;
+	min_nrm2      = LIS_SCALAR_MAX;
 	ptime   = 0.0;
 
 	rtld    = solver->work[0];
@@ -1460,6 +1581,24 @@ LIS_INT lis_bicrsafe_quad(LIS_SOLVER solver)
 			solver->resid     = nrm2;
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_BREAKDOWN;
+		}
+
+		if ( maxiter_noimp )
+		{
+			if ( min_nrm2 > nrm2 )
+			{
+				min_nrm2 = nrm2;
+				noimp_count = 0;
+			}
+			else if ( ++noimp_count > maxiter_noimp )
+			{
+				solver->retcode = LIS_MAXITER;
+				solver->iter = iter;
+				solver->resid = nrm2;
+				solver->ptime = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_MAXITER;
+			}
 		}
 
 		/* beta = (rho / rho_old) * (alpha / qsi) */

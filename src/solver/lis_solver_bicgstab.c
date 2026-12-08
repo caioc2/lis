@@ -45,6 +45,7 @@
 #ifdef USE_MPI
 	#include <mpi.h>
 #endif
+#include <math.h>
 #include "lislib.h"
 
 /***************************************************
@@ -142,7 +143,7 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 	LIS_VECTOR r,rtld, t,p,v, s, phat, shat;
 	LIS_SCALAR alpha, beta, omega, rho, rho_old, tmpdot1, tmpdot2;
 	LIS_REAL   bnrm2, nrm2, tol, min_nrm2;
-	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
+	LIS_INT err,iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -193,8 +194,9 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 		lis_vector_dot(rtld,r,&rho);
 
 		/* test breakdown */
-		if( rho==0.0 )
+		if( rho==0.0 || rho!=rho )
 		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
 			solver->retcode   = LIS_BREAKDOWN;
 			solver->iter      = iter;
 			solver->resid     = nrm2;
@@ -209,6 +211,18 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 		else
 		{
 			/* beta = (rho / rho_old) * (alpha / omega) */
+			/* Guard the BiCGSTAB recurrence denominators. */
+			if( rho_old==0.0 || rho_old!=rho_old || omega==0.0 || omega!=omega )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			beta = (rho / rho_old) * (alpha / omega);
 	
 			/* p = r + beta*(p - omega*v) */
@@ -218,11 +232,25 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 		
 		/* phat = M^-1 * p */
 		time = lis_wtime();
-		lis_psolve(solver, p, phat);
+		err=lis_psolve(solver, p, phat);
 		ptime += lis_wtime()-time;
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* v = A * phat */
-		lis_matvec(A,phat,v);
+		err=lis_matvec(A,phat,v);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* tmpdot1 = <rtld,v> */
 		lis_vector_dot(rtld,v,&tmpdot1);
@@ -230,7 +258,31 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 		/* */
 		
 		/* alpha = rho / tmpdot1 */
+		/* Guard the BiCGSTAB alpha denominator. */
+		if( tmpdot1==0.0 || tmpdot1!=tmpdot1 )
+		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
+
 		alpha = rho / tmpdot1;
+
+		/* Reject an invalid BiCGSTAB alpha. */
+		if( alpha!=alpha )
+		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
 		
 		/* s = r - alpha*v */
 		lis_vector_axpy(-alpha,v,r);
@@ -258,18 +310,54 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 
 		/* shat = M^-1 * s */
 		time = lis_wtime();
-		lis_psolve(solver, s, shat);
+		err=lis_psolve(solver, s, shat);
 		ptime += lis_wtime()-time;
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* t = A * shat */
-		lis_matvec(A,shat,t);
+		err=lis_matvec(A,shat,t);
+		if(err)
+		{
+			solver->retcode=err;
+			solver->iter=iter;
+			solver->ptime=ptime;
+			return err;
+		}
 
 		/* tmpdot1 = <t,s> */
 		/* tmpdot2 = <t,t> */
 		/* omega   = tmpdot1 / tmpdot2 */
 		lis_vector_dot(t,s,&tmpdot1);
 		lis_vector_dot(t,t,&tmpdot2);
+		/* Guard the BiCGSTAB omega denominator. */
+		if( tmpdot1==0.0 || tmpdot1!=tmpdot1 || tmpdot2==0.0 || tmpdot2!=tmpdot2 )
+		{
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
+
 		omega   = tmpdot1 / tmpdot2;
+
+		/* Reject an invalid BiCGSTAB omega. */
+		if( omega==0.0 || omega!=omega )
+		{
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
 
 		/* x = x + alpha*phat + omega*shat */
 		lis_vector_axpy(alpha,phat,x);
@@ -299,14 +387,6 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 			return LIS_SUCCESS;
 		}
 		
-		if( omega==0.0 )
-		{
-			solver->retcode   = LIS_BREAKDOWN;
-			solver->iter      = iter;
-			solver->resid     = nrm2;
-			LIS_DEBUG_FUNC_OUT;
-			return LIS_BREAKDOWN;
-		}
 		rho_old = rho;
 
 		if ( maxiter_noimp )
@@ -345,8 +425,8 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 	LIS_VECTOR x;
 	LIS_VECTOR r,rtld, t,p,v, s, phat, shat;
 	LIS_QUAD_PTR alpha, beta, omega, rho, rho_old, tmpdot1, tmpdot2;
-	LIS_REAL bnrm2, nrm2, tol;
-	LIS_INT iter,maxiter,output,conv;
+	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
+	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -358,6 +438,9 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
 	conv    = solver->options[LIS_OPTIONS_CONV_COND];
+	maxiter_noimp = solver->options[LIS_OPTIONS_MAXITER_NO_IMP];
+	noimp_count   = 0;
+	min_nrm2      = LIS_SCALAR_MAX;
 	ptime   = 0.0;
 
 	rtld    = solver->work[0];
@@ -405,8 +488,9 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 		lis_vector_dotex_mmm(rtld,r,&rho);
 
 		/* test breakdown */
-		if( rho.hi[0]==0.0 && rho.lo[0]==0.0 )
+		if( (rho.hi[0]==0.0 && rho.lo[0]==0.0) || rho.hi[0]!=rho.hi[0] || rho.lo[0]!=rho.lo[0] )
 		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
 			solver->retcode   = LIS_BREAKDOWN;
 			solver->iter      = iter;
 			solver->resid     = nrm2;
@@ -421,6 +505,18 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 		else
 		{
 			/* beta = (rho / rho_old) * (alpha / omega) */
+			/* Guard the quad BiCGSTAB recurrence denominators. */
+			if( (rho_old.hi[0]==0.0 && rho_old.lo[0]==0.0) || rho_old.hi[0]!=rho_old.hi[0] || rho_old.lo[0]!=rho_old.lo[0] || (omega.hi[0]==0.0 && omega.lo[0]==0.0) || omega.hi[0]!=omega.hi[0] || omega.lo[0]!=omega.lo[0] )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			lis_quad_div((LIS_QUAD *)beta.hi,(LIS_QUAD *)rho.hi,(LIS_QUAD *)rho_old.hi);
 			lis_quad_div((LIS_QUAD *)tmpdot1.hi,(LIS_QUAD *)alpha.hi,(LIS_QUAD *)omega.hi);
 			lis_quad_mul((LIS_QUAD *)beta.hi,(LIS_QUAD *)beta.hi,(LIS_QUAD *)tmpdot1.hi);
@@ -445,7 +541,31 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 		/* */
 		
 		/* alpha = rho / tmpdot1 */
+		/* Guard the quad BiCGSTAB alpha denominator. */
+		if( (tmpdot1.hi[0]==0.0 && tmpdot1.lo[0]==0.0) || tmpdot1.hi[0]!=tmpdot1.hi[0] || tmpdot1.lo[0]!=tmpdot1.lo[0] )
+		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
+
 		lis_quad_div((LIS_QUAD *)alpha.hi,(LIS_QUAD *)rho.hi,(LIS_QUAD *)tmpdot1.hi);
+
+		/* Reject an invalid quad BiCGSTAB alpha. */
+		if( alpha.hi[0]!=alpha.hi[0] || alpha.lo[0]!=alpha.lo[0] )
+		{
+			lis_solver_get_residual[conv](r,solver,&nrm2);
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
 		
 		/* s = r - alpha*v */
 		lis_quad_minus((LIS_QUAD *)alpha.hi);
@@ -484,7 +604,29 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 		/* omega   = tmpdot1 / tmpdot2 */
 		lis_vector_dotex_mmm(t,s,&tmpdot1);
 		lis_vector_dotex_mmm(t,t,&tmpdot2);
+		/* Guard the quad BiCGSTAB omega denominator. */
+		if( (tmpdot1.hi[0]==0.0 && tmpdot1.lo[0]==0.0) || tmpdot1.hi[0]!=tmpdot1.hi[0] || tmpdot1.lo[0]!=tmpdot1.lo[0] || (tmpdot2.hi[0]==0.0 && tmpdot2.lo[0]==0.0) || tmpdot2.hi[0]!=tmpdot2.hi[0] || tmpdot2.lo[0]!=tmpdot2.lo[0] )
+		{
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
+
 		lis_quad_div((LIS_QUAD *)omega.hi,(LIS_QUAD *)tmpdot1.hi,(LIS_QUAD *)tmpdot2.hi);
+
+		/* Reject an invalid quad BiCGSTAB omega. */
+		if( (omega.hi[0]==0.0 && omega.lo[0]==0.0) || omega.hi[0]!=omega.hi[0] || omega.lo[0]!=omega.lo[0] )
+		{
+			solver->retcode = LIS_BREAKDOWN;
+			solver->iter    = iter;
+			solver->resid   = nrm2;
+			solver->ptime   = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_BREAKDOWN;
+		}
 
 		/* x = x + alpha*phat + omega*shat */
 		lis_quad_minus((LIS_QUAD *)alpha.hi);
@@ -514,16 +656,26 @@ LIS_INT lis_bicgstab_quad(LIS_SOLVER solver)
 			return LIS_SUCCESS;
 		}
 		
-		if( omega.hi[0]==0.0 && omega.lo[0]==0.0 )
-		{
-			solver->retcode   = LIS_BREAKDOWN;
-			solver->iter      = iter;
-			solver->resid     = nrm2;
-			LIS_DEBUG_FUNC_OUT;
-			return LIS_BREAKDOWN;
-		}
 		rho_old.hi[0] = rho.hi[0];
 		rho_old.lo[0] = rho.lo[0];
+
+		if ( maxiter_noimp )
+		{
+			if ( min_nrm2 > nrm2 )
+			{
+				min_nrm2 = nrm2;
+				noimp_count = 0;
+			}
+			else if ( ++noimp_count > maxiter_noimp )
+			{
+				solver->retcode = LIS_MAXITER;
+				solver->iter = iter;
+				solver->resid = nrm2;
+				solver->ptime = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_MAXITER;
+			}
+		}
 	}
 
 	solver->retcode   = LIS_MAXITER;
@@ -610,8 +762,9 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			lis_vector_dot(rtld,r,&rho.hi[0]);
 
 			/* test breakdown */
-			if( rho.hi[0]==0.0 )
+			if( rho.hi[0]==0.0 || rho.hi[0]!=rho.hi[0] )
 			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
 				solver->retcode   = LIS_BREAKDOWN;
 				solver->iter      = iter;
 				solver->iter2     = iter;
@@ -627,6 +780,19 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			else
 			{
 				/* beta = (rho / rho_old) * (alpha / omega) */
+				/* Guard the switch BiCGSTAB recurrence denominators. */
+				if( rho_old.hi[0]==0.0 || rho_old.hi[0]!=rho_old.hi[0] || omega.hi[0]==0.0 || omega.hi[0]!=omega.hi[0] )
+				{
+					lis_solver_get_residual[conv](r,solver,&nrm2);
+					solver->retcode = LIS_BREAKDOWN;
+					solver->iter    = iter;
+					solver->iter2   = iter;
+					solver->resid   = nrm2;
+					solver->ptime   = ptime;
+					LIS_DEBUG_FUNC_OUT;
+					return LIS_BREAKDOWN;
+				}
+
 				beta.hi[0] = (rho.hi[0] / rho_old.hi[0]) * (alpha.hi[0] / omega.hi[0]);
 		
 				/* p = r + beta*(p - omega*v) */
@@ -648,7 +814,33 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			/* */
 			
 			/* alpha = rho / tmpdot1 */
+			/* Guard the switch BiCGSTAB alpha denominator. */
+			if( tmpdot1.hi[0]==0.0 || tmpdot1.hi[0]!=tmpdot1.hi[0] )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			alpha.hi[0] = rho.hi[0] / tmpdot1.hi[0];
+
+			/* Reject an invalid switch BiCGSTAB alpha. */
+			if( alpha.hi[0]!=alpha.hi[0] )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
 			
 			/* s = r - alpha*v */
 			lis_vector_axpy(-alpha.hi[0],v,r);
@@ -683,7 +875,31 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			/* omega   = tmpdot1 / tmpdot2 */
 			lis_vector_dot(t,s,&tmpdot1.hi[0]);
 			lis_vector_dot(t,t,&tmpdot2.hi[0]);
+			/* Guard the switch BiCGSTAB omega denominator. */
+			if( tmpdot1.hi[0]==0.0 || tmpdot1.hi[0]!=tmpdot1.hi[0] || tmpdot2.hi[0]==0.0 || tmpdot2.hi[0]!=tmpdot2.hi[0] )
+			{
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			omega.hi[0]   = tmpdot1.hi[0] / tmpdot2.hi[0];
+
+			/* Reject an invalid switch BiCGSTAB omega. */
+			if( omega.hi[0]==0.0 || omega.hi[0]!=omega.hi[0] )
+			{
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
 
 			/* x = x + alpha*phat + omega*shat */
 			lis_vector_axpy(alpha.hi[0],phat,x);
@@ -708,15 +924,6 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 				break;
 			}
 			
-			if( omega.hi[0]==0.0 )
-			{
-				solver->retcode   = LIS_BREAKDOWN;
-				solver->iter      = iter;
-				solver->iter2     = iter;
-				solver->resid     = nrm2;
-				LIS_DEBUG_FUNC_OUT;
-				return LIS_BREAKDOWN;
-			}
 			rho_old.hi[0] = rho.hi[0];
 	}
 
@@ -748,8 +955,9 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			lis_vector_dotex_mmm(rtld,r,&rho);
 
 			/* test breakdown */
-			if( rho.hi[0]==0.0 && rho.lo[0]==0.0 )
+			if( (rho.hi[0]==0.0 && rho.lo[0]==0.0) || rho.hi[0]!=rho.hi[0] || rho.lo[0]!=rho.lo[0] )
 			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
 				solver->retcode   = LIS_BREAKDOWN;
 				solver->iter       = iter2;
 				solver->iter2      = iter;
@@ -765,6 +973,19 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			else
 			{
 				/* beta = (rho / rho_old) * (alpha / omega) */
+				/* Guard the switch quad BiCGSTAB recurrence denominators. */
+				if( (rho_old.hi[0]==0.0 && rho_old.lo[0]==0.0) || rho_old.hi[0]!=rho_old.hi[0] || rho_old.lo[0]!=rho_old.lo[0] || (omega.hi[0]==0.0 && omega.lo[0]==0.0) || omega.hi[0]!=omega.hi[0] || omega.lo[0]!=omega.lo[0] )
+				{
+					lis_solver_get_residual[conv](r,solver,&nrm2);
+					solver->retcode = LIS_BREAKDOWN;
+					solver->iter    = iter2;
+					solver->iter2   = iter;
+					solver->resid   = nrm2;
+					solver->ptime   = ptime;
+					LIS_DEBUG_FUNC_OUT;
+					return LIS_BREAKDOWN;
+				}
+
 				lis_quad_div((LIS_QUAD *)beta.hi,(LIS_QUAD *)rho.hi,(LIS_QUAD *)rho_old.hi);
 				lis_quad_div((LIS_QUAD *)tmpdot1.hi,(LIS_QUAD *)alpha.hi,(LIS_QUAD *)omega.hi);
 				lis_quad_mul((LIS_QUAD *)beta.hi,(LIS_QUAD *)beta.hi,(LIS_QUAD *)tmpdot1.hi);
@@ -789,7 +1010,33 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			/* */
 			
 			/* alpha = rho / tmpdot1 */
+			/* Guard the switch quad BiCGSTAB alpha denominator. */
+			if( (tmpdot1.hi[0]==0.0 && tmpdot1.lo[0]==0.0) || tmpdot1.hi[0]!=tmpdot1.hi[0] || tmpdot1.lo[0]!=tmpdot1.lo[0] )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter2;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			lis_quad_div((LIS_QUAD *)alpha.hi,(LIS_QUAD *)rho.hi,(LIS_QUAD *)tmpdot1.hi);
+
+			/* Reject an invalid switch quad BiCGSTAB alpha. */
+			if( alpha.hi[0]!=alpha.hi[0] || alpha.lo[0]!=alpha.lo[0] )
+			{
+				lis_solver_get_residual[conv](r,solver,&nrm2);
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter2;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
 			
 			/* s = r - alpha*v */
 			lis_quad_minus((LIS_QUAD *)alpha.hi);
@@ -829,7 +1076,31 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 			/* omega   = tmpdot1 / tmpdot2 */
 			lis_vector_dotex_mmm(t,s,&tmpdot1);
 			lis_vector_dotex_mmm(t,t,&tmpdot2);
+			/* Guard the switch quad BiCGSTAB omega denominator. */
+			if( (tmpdot1.hi[0]==0.0 && tmpdot1.lo[0]==0.0) || tmpdot1.hi[0]!=tmpdot1.hi[0] || tmpdot1.lo[0]!=tmpdot1.lo[0] || (tmpdot2.hi[0]==0.0 && tmpdot2.lo[0]==0.0) || tmpdot2.hi[0]!=tmpdot2.hi[0] || tmpdot2.lo[0]!=tmpdot2.lo[0] )
+			{
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter2;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
+
 			lis_quad_div((LIS_QUAD *)omega.hi,(LIS_QUAD *)tmpdot1.hi,(LIS_QUAD *)tmpdot2.hi);
+
+			/* Reject an invalid switch quad BiCGSTAB omega. */
+			if( (omega.hi[0]==0.0 && omega.lo[0]==0.0) || omega.hi[0]!=omega.hi[0] || omega.lo[0]!=omega.lo[0] )
+			{
+				solver->retcode = LIS_BREAKDOWN;
+				solver->iter    = iter2;
+				solver->iter2   = iter;
+				solver->resid   = nrm2;
+				solver->ptime   = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_BREAKDOWN;
+			}
 
 			/* x = x + alpha*phat + omega*shat */
 			lis_quad_minus((LIS_QUAD *)alpha.hi);
@@ -860,15 +1131,6 @@ LIS_INT lis_bicgstab_switch(LIS_SOLVER solver)
 				return LIS_SUCCESS;
 			}
 			
-			if( omega.hi[0]==0.0 && omega.lo[0]==0.0 )
-			{
-				solver->retcode   = LIS_BREAKDOWN;
-				solver->iter       = iter2;
-				solver->iter2      = iter;
-				solver->resid     = nrm2;
-				LIS_DEBUG_FUNC_OUT;
-				return LIS_BREAKDOWN;
-			}
 			rho_old.hi[0] = rho.hi[0];
 			rho_old.lo[0] = rho.lo[0];
 	}
@@ -977,7 +1239,7 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 	LIS_VECTOR r,rtld, p, s, ap, ms, map, ams, z;
 	LIS_SCALAR alpha, beta, omega, rho, rho_old, tmpdot1, tmpdot2;
 	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
-	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
+	LIS_INT err,iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -993,6 +1255,7 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 	noimp_count   = 0;
 	min_nrm2      = LIS_SCALAR_MAX;
 	ptime   = 0.0;
+	iter    = 0;
 
 	rtld    = solver->work[0];
 	r       = solver->work[1];
@@ -1007,17 +1270,28 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 	/* Initial Residual */
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,r,&bnrm2) )
 	{
+		if(solver->retcode!=LIS_SUCCESS)
+		{
+			solver->resid = NAN;
+			LIS_DEBUG_FUNC_OUT;
+			return solver->retcode;
+		}
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}
 	tol     = solver->tol;
+	/* The initial helper already normalized the nonzero residual. */
+	if(conv==LIS_CONV_COND_NRM2_R && isfinite(bnrm2) && bnrm2>0.0) nrm2 = 1.0;
+	else lis_solver_get_residual[conv](r,solver,&nrm2);
 
 	lis_solver_set_shadowresidual(solver,r,p);
 
-	lis_matvech(A,p,rtld);
+	err = lis_matvech(A,p,rtld);
+	if(err) goto callback_failure;
 	time = lis_wtime();
-	lis_psolve(solver, r, z);
+	err = lis_psolve(solver, r, z);
 	ptime += lis_wtime()-time;
+	if(err) goto callback_failure;
 	lis_vector_copy(z,p);
 	lis_vector_dot(rtld,z,&rho_old);
 	
@@ -1028,10 +1302,12 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 		/* tmpdot1 = <rtld,map>        */
 		/* alpha   = rho_old / tmpdot1 */
 		/* s       = r - alpha*ap      */
-		lis_matvec(A,p,ap);
+		err = lis_matvec(A,p,ap);
+		if(err) goto callback_failure;
 		time = lis_wtime();
-		lis_psolve(solver, ap, map);
+		err = lis_psolve(solver, ap, map);
 		ptime += lis_wtime()-time;
+		if(err) goto callback_failure;
 		lis_vector_dot(rtld,map,&tmpdot1);
 		alpha = rho_old / tmpdot1;
 		lis_vector_axpyz(-alpha,ap,r,s);
@@ -1061,7 +1337,8 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 		/* tmpdot2 = <ams,ams>         */
 		/* omega   = tmpdot1 / tmpdot2 */
 		lis_vector_axpyz(-alpha,map,z,ms);
-		lis_matvec(A,ms,ams);
+		err = lis_matvec(A,ms,ams);
+		if(err) goto callback_failure;
 		lis_vector_dot(ams,s,&tmpdot1);
 		lis_vector_dot(ams,ams,&tmpdot2);
 		omega   = tmpdot1 / tmpdot2;
@@ -1093,8 +1370,9 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 		/* z   = M^-1 * r */
 		/* rho = <rtld,z> */
 		time = lis_wtime();
-		lis_psolve(solver, r, z);
+		err = lis_psolve(solver, r, z);
 		ptime += lis_wtime()-time;
+		if(err) goto callback_failure;
 		lis_vector_dot(rtld,z,&rho);
 		if( rho==0.0 )
 		{
@@ -1137,6 +1415,14 @@ LIS_INT lis_bicrstab(LIS_SOLVER solver)
 	solver->resid     = nrm2;
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_MAXITER;
+
+callback_failure:
+	solver->retcode = err;
+	solver->iter = iter;
+	solver->ptime = ptime;
+	solver->resid = nrm2;
+	LIS_DEBUG_FUNC_OUT;
+	return err;
 }
 
 #ifdef USE_QUAD_PRECISION
@@ -1149,8 +1435,8 @@ LIS_INT lis_bicrstab_quad(LIS_SOLVER solver)
 	LIS_VECTOR x;
 	LIS_VECTOR r,rtld, p, s, ap, ms, map, ams, z;
 	LIS_QUAD_PTR alpha, beta, omega, rho, rho_old, tmpdot1, tmpdot2;
-	LIS_REAL bnrm2, nrm2, tol;
-	LIS_INT iter,maxiter,output,conv;
+	LIS_REAL bnrm2, nrm2, tol, min_nrm2;
+	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count;
 	double time,ptime;
 
 	LIS_DEBUG_FUNC_IN;
@@ -1162,6 +1448,9 @@ LIS_INT lis_bicrstab_quad(LIS_SOLVER solver)
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
 	conv    = solver->options[LIS_OPTIONS_CONV_COND];
+	maxiter_noimp = solver->options[LIS_OPTIONS_MAXITER_NO_IMP];
+	noimp_count   = 0;
+	min_nrm2      = LIS_SCALAR_MAX;
 	ptime   = 0.0;
 
 	rtld    = solver->work[0];
@@ -1284,6 +1573,24 @@ LIS_INT lis_bicrstab_quad(LIS_SOLVER solver)
 			solver->resid     = nrm2;
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_BREAKDOWN;
+		}
+
+		if ( maxiter_noimp )
+		{
+			if ( min_nrm2 > nrm2 )
+			{
+				min_nrm2 = nrm2;
+				noimp_count = 0;
+			}
+			else if ( ++noimp_count > maxiter_noimp )
+			{
+				solver->retcode = LIS_MAXITER;
+				solver->iter = iter;
+				solver->resid = nrm2;
+				solver->ptime = ptime;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_MAXITER;
+			}
 		}
 
 		/* beta = (rho / rho_old) * (alpha / omega) */

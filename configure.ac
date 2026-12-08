@@ -4,7 +4,7 @@
 
 # General Configurations
 
-AC_INIT([lis],[2.1.11],[devel@ssisc.org])
+AC_INIT([lis],[2.1.26],[devel@ssisc.org])
 AC_CONFIG_SRCDIR([src/fortran/lisf_matrix.c])
 AC_CONFIG_AUX_DIR(config)
 AC_CONFIG_MACRO_DIR([m4])
@@ -31,6 +31,7 @@ AC_ARG_ENABLE(saamg, AS_HELP_STRING([--enable-saamg],[enable SA-AMG precondition
 AC_ARG_ENABLE(mpi, AS_HELP_STRING([--enable-mpi],[build with MPI library [[default=no]]]))
 AC_ARG_ENABLE(omp, AS_HELP_STRING([--enable-omp],[build with OpenMP library [[default=no]]]))
 AC_ARG_ENABLE(quad, AS_HELP_STRING([--enable-quad],[enable quadruple precision operations [[default=no]]]))
+AC_ARG_ENABLE(half, AS_HELP_STRING([--enable-half],[enable half precision preconditioner storage support [[default=no]]]))
 AC_ARG_ENABLE(sse2, AS_HELP_STRING([--enable-sse2],[use Intel Streaming SIMD Extensions [[default=yes]]]),[],enable_sse2=yes)
 AC_ARG_ENABLE(fma, AS_HELP_STRING([--enable-fma],[use fused multiply add [[default=no]]]))
 AC_ARG_ENABLE(debug, AS_HELP_STRING([--enable-debug],[enable debugging [[default=no]]]))
@@ -41,6 +42,17 @@ AC_ARG_ENABLE(longlong, AS_HELP_STRING([--enable-longlong],[enable long long int
 AC_ARG_ENABLE(longdouble, AS_HELP_STRING([--enable-longdouble],[enable long double support [[default=no]]]))
 AC_ARG_ENABLE(complex, AS_HELP_STRING([--enable-complex],[enable complex scalar support [[default=no]]]))
 AC_ARG_ENABLE(test, AS_HELP_STRING([--enable-test],[enable test programs [[default=yes]]]))
+
+# Opt-in allocation-failure injection for native C regression tests.
+AC_ARG_ENABLE([oom-tests],
+  [AS_HELP_STRING([--enable-oom-tests],
+    [enable native out-of-memory fault injection tests [[default=no]]])],
+  [enable_oom_tests="$enableval"], [enable_oom_tests=no])
+AS_CASE([$enable_oom_tests],
+  [yes], [AC_DEFINE([LIS_TEST_OOM], [1],
+                   [Define to enable the test-only LIS OOM injector])],
+  [no], [],
+  [AC_MSG_ERROR([--enable-oom-tests accepts yes or no])])
 
 AC_MSG_CHECKING([for a library suffix to use])
 AC_ARG_WITH(library-suffix,
@@ -901,6 +913,7 @@ if test "$enable_mpi" = "yes"; then
   F77=$MPIF77
   FC=$MPIFC
   CFLAGS="$CFLAGS -DUSE_MPI"
+  AC_DEFINE([USE_MPI], [1], [Define to 1 to enable MPI.])
   case $ax_cv_f77_compiler_vendor in
     ibm) FCFLAGS="$FCFLAGS -WF,-DUSE_MPI" 
          FFLAGS="$FFLAGS -WF,-DUSE_MPI"
@@ -923,6 +936,16 @@ if test "$enable_omp" = "yes"; then
     FCFLAGS="$FCFLAGS $OMPFLAG"
     LDFLAGS="$LDFLAGS $OMPFLAG"
   fi
+fi
+
+########## Enable Half Precision Preconditioner Storage ##########
+if test "$enable_half" = "yes"; then
+  AC_DEFINE(
+    [USE_HALF_PRECISION],
+    [1],
+    [Define to 1 to enable half precision preconditioner storage support.])
+else
+  enable_half="no"
 fi
 
 ########## Enable x87 FPUs ##########
@@ -1105,6 +1128,7 @@ if test "$enable_longlong" = "yes"; then
              ;;
   esac
   CFLAGS="$CFLAGS -D_LONG__LONG"
+  AC_DEFINE([_LONG__LONG], [1], [Define to 1 to use 64-bit LIS indices.])
 
   case $ax_cv_f77_compiler_vendor in
     intel) FFLAGS="$FFLAGS -DLONG__LONG -integer-size 64"
@@ -1135,6 +1159,7 @@ if test "$enable_longdouble" = "yes"; then
              ;;
   esac
   CFLAGS="$CFLAGS -D_LONG__DOUBLE"
+  AC_DEFINE([_LONG__DOUBLE], [1], [Define to 1 to use long double LIS scalars.])
 
   case $ax_cv_f77_compiler_vendor in
     intel) FFLAGS="$FFLAGS -DLONG__DOUBLE -real-size 128"
@@ -1155,6 +1180,7 @@ if test "$enable_complex" = "yes"; then
   AC_DEFINE([USE_COMPLEX], [1], [Define to 1 to enable complex scalar operations.])
   if test -z "$HAVE_COMPLEX_H"; then
     CFLAGS="$CFLAGS -D_COMPLEX"
+    AC_DEFINE([_COMPLEX], [1], [Define to 1 to use complex LIS scalars.])
     FFLAGS="$FFLAGS -DCOMPLEX" 
     FCFLAGS="$FCFLAGS -DCOMPLEX" 
   else
@@ -1261,12 +1287,18 @@ AM_CONDITIONAL(ENABLE_SAAMG, test x$enable_saamg = xyes)
 AM_CONDITIONAL(ENABLE_MPI, test x"$enable_mpi" = xyes)
 AM_CONDITIONAL(ENABLE_OMP, test x"$enable_omp" = xyes)
 AM_CONDITIONAL(ENABLE_QUAD, test x$enable_quad = xyes)
+AM_CONDITIONAL([ENABLE_HALF_REAL_DOUBLE],
+  [test x"$enable_half" = xyes &&
+   test x"$enable_longdouble" != xyes &&
+   test x"$enable_complex" != xyes])
 AM_CONDITIONAL(ENABLE_SSE2, test x$enable_sse2 = xyes)
 AM_CONDITIONAL(DISABLE_TEST, test x$enable_test = xno)
+AM_CONDITIONAL([ENABLE_OOM_TESTS], [test "x$enable_oom_tests" = "xyes"])
 AC_SUBST(enable_mpi)
 AC_SUBST(enable_omp)
 AC_SUBST(enable_saamg)
 AC_SUBST(enable_quad)
+AC_SUBST(enable_half)
 AC_SUBST(enable_longdouble)
 AC_SUBST(enable_complex)
 AC_SUBST(enable_fortran)
@@ -1302,6 +1334,8 @@ AC_TYPE_SIZE_T
 
 LIBS="-lm $LIBS"
 
+# Automake 1.18.1 templates reference @FILECMD@.
+AC_SUBST([FILECMD], [file])
 
 # Output
 
@@ -1333,6 +1367,7 @@ echo "  Enable FORTRAN 77 compatible interface     = $enable_fortran"
 echo "  Enable Fortran 90 compatible interface     = $enable_f90"
 echo "  Enable SA-AMG preconditioner               = $enable_saamg"
 echo "  Enable double-double precision support     = $enable_quad"
+echo "  Enable half precision preconditioner store = $enable_half"
 if test "$enable_quad" = "yes"; then
 echo "  Enable SSE2                                = $enable_sse2"
 echo "  Enable FMA                                 = $enable_fma"

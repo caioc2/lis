@@ -62,6 +62,9 @@
 /* Define to 1 if you have the <unistd.h> header file. */
 #undef HAVE_UNISTD_H
 
+/* Define to enable the test-only LIS OOM injector */
+#undef LIS_TEST_OOM
+
 /* Define to the sub-directory where libtool stores uninstalled libraries. */
 #undef LT_OBJDIR
 
@@ -130,8 +133,14 @@
 /* Define to 1 to enable Fortran subroutines. */
 #undef USE_FORTRAN
 
+/* Define to 1 to enable half precision preconditioner storage support. */
+#undef USE_HALF_PRECISION
+
 /* Use MAIN__ macro with Fortran. */
 #undef USE_MAIN__
+
+/* Define to 1 to enable MPI. */
+#undef USE_MPI
 
 /* Define to 1 to enable quad precision operations. */
 #undef USE_QUAD_PRECISION
@@ -147,6 +156,15 @@
 
 /* Version number of package */
 #undef VERSION
+
+/* Define to 1 to use complex LIS scalars. */
+#undef _COMPLEX
+
+/* Define to 1 to use long double LIS scalars. */
+#undef _LONG__DOUBLE
+
+/* Define to 1 to use 64-bit LIS indices. */
+#undef _LONG__LONG
 
 /* Define to empty if 'const' does not conform to ANSI C. */
 #undef const

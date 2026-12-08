@@ -99,8 +99,98 @@ LIS_INT lis_matrix_set_csr(LIS_INT nnz, LIS_INT *ptr, LIS_INT *index, LIS_SCALAR
 	A->index       = index;
 	A->value       = value;
 	A->is_copy     = LIS_FALSE;
+	A->csr_external = LIS_FALSE;
 	A->status      = -LIS_MATRIX_CSR;
 	A->nnz         = nnz;
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_set_csr_external"
+LIS_INT lis_matrix_set_csr_external(
+	LIS_INT nnz,
+	LIS_INT *ptr,
+	LIS_INT *index,
+	LIS_SCALAR *value,
+	LIS_MATRIX A)
+{
+	LIS_INT err;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_matrix_check(A,LIS_MATRIX_CHECK_SET);
+	if( err ) return err;
+
+	if( nnz<0 )
+	{
+		LIS_SETERR1(LIS_ERR_ILL_ARG,"nnz(=%D) is less than 0\n",nnz);
+		return LIS_ERR_ILL_ARG;
+	}
+
+	if( A->n>0 && (ptr==NULL || (nnz>0 && (index==NULL || value==NULL))) )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"external CSR storage pointer is NULL\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	A->ptr          = ptr;
+	A->index        = index;
+	A->value        = value;
+	A->is_copy      = LIS_FALSE;
+	A->csr_external = LIS_TRUE;
+	A->status       = -LIS_MATRIX_CSR;
+	A->matrix_type  = LIS_MATRIX_CSR;
+	A->nnz          = nnz;
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_set_csr_values_external"
+LIS_INT lis_matrix_set_csr_values_external(
+	LIS_SCALAR *value,
+	LIS_MATRIX A)
+{
+	LIS_INT err;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_matrix_check(A,LIS_MATRIX_CHECK_NULL);
+	if( err ) return err;
+
+	if( !A->csr_external )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"matrix does not use external CSR storage\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	if( A->matrix_type!=LIS_MATRIX_CSR ||
+	    (A->status!=LIS_MATRIX_CSR && A->status!=-LIS_MATRIX_CSR) )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"matrix is not CSR\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	if( A->nnz>0 && value==NULL )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"external CSR value pointer is NULL\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	if( A->is_splited || A->is_scaled )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,
+			"external CSR values cannot be replaced while matrix has derived split/scale state\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	A->value = value;
+
+	err = lis_matrix_mark_values_changed(A);
+	if( err ) return err;
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -171,33 +261,39 @@ LIS_INT lis_matrix_malloc_csr(LIS_INT n, LIS_INT nnz, LIS_INT **ptr, LIS_INT **i
 {
 	LIS_DEBUG_FUNC_IN;
 
-	*ptr     = NULL;
-	*index   = NULL;
-	*value   = NULL;
+	*ptr   = NULL;
+	*index = NULL;
+	*value = NULL;
 
-	*ptr = (LIS_INT *)lis_malloc( (n+1)*sizeof(LIS_INT),"lis_matrix_malloc_csr::ptr" );
+	*ptr = (LIS_INT *)lis_malloc((n+1)*sizeof(LIS_INT),"lis_matrix_malloc_csr::ptr");
 	if( *ptr==NULL )
 	{
 		LIS_SETERR_MEM((n+1)*sizeof(LIS_INT));
-		lis_free2(3,*ptr,*index,*value);
-		return LIS_OUT_OF_MEMORY;
+		goto allocation_failed;
 	}
-	*index = (LIS_INT *)lis_malloc( nnz*sizeof(LIS_INT),"lis_matrix_malloc_csr::index" );
+	*index = (LIS_INT *)lis_malloc(nnz*sizeof(LIS_INT),"lis_matrix_malloc_csr::index");
 	if( *index==NULL )
 	{
 		LIS_SETERR_MEM(nnz*sizeof(LIS_INT));
-		lis_free2(3,*ptr,*index,*value);
-		return LIS_OUT_OF_MEMORY;
+		goto allocation_failed;
 	}
-	*value = (LIS_SCALAR *)lis_malloc( nnz*sizeof(LIS_SCALAR),"lis_matrix_malloc_csr::value" );
+	*value = (LIS_SCALAR *)lis_malloc(nnz*sizeof(LIS_SCALAR),"lis_matrix_malloc_csr::value");
 	if( *value==NULL )
 	{
 		LIS_SETERR_MEM(nnz*sizeof(LIS_SCALAR));
-		lis_free2(3,*ptr,*index,*value);
-		return LIS_OUT_OF_MEMORY;
+		goto allocation_failed;
 	}
+
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+
+allocation_failed:
+	lis_free2(3,*ptr,*index,*value);
+	/* Never publish dangling output pointers after partial failure. */
+	*ptr   = NULL;
+	*index = NULL;
+	*value = NULL;
+	return LIS_OUT_OF_MEMORY;
 }
 
 #undef __FUNC__
@@ -1306,6 +1402,8 @@ LIS_INT lis_matrix_merge_csr(LIS_MATRIX A)
 	A->value      = value;
 	A->index      = index;
 
+	/* merge_csr creates new LIS-owned CSR storage. */
+	A->csr_external = LIS_FALSE;
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
 }
