@@ -1,35 +1,45 @@
-Changes on the official distribution to compile version 2.1.11 in windows:
+Changes of this fork on the official Lis 2.1.26 (upstream master, commit 94e5f093):
 
-1) In lis.h 
+1) lis.h
    LIS_DEBUG_FUNC_IN and LIS_DEBUG_FUNC_OUT changed to avoid printing messages
-   in debug mode
+   in debug mode.
 
-2) The original Windows configuration script assumes that if you request MPI 
-   support, that implies using the Intel compiler. That is not our environment 
-   though. The win\configure.bat file was updated to include a new --enable-impimsvc 
-   option that sets the impi variable to 1 but keeps intelc as 0. 
-   The win\Makefile.in file was also updated to include the correct directives
-   for using the MPI library with MSVC.
-   To highlight the changes, the original version 2.1.11 files were commited
-   and (revision 5118) then the changed files were commited again (revision 5119).
+2) Windows build with Intel MPI and MSVC (win\configure.bat, win\Makefile.in)
+   The official script assumes that MPI support means the Intel compiler. The new
+   option --enable-impimsvc sets impi=1 but keeps intelc=0, and win\Makefile.in
+   has the directives to link the MPI library with MSVC.
 
-3) In lis.h and src/solver
-   Add a new stop criterion: maximum iterations without improvement (-maxiter_noimp, default = 100) 
-   With this addition, the solver can stop early and save computational time when detecting 
-   that the iterations are not improving the residual. It is especially useful for difficult 
-   matrices, where methods can get stuck on a plateau or diverge with inf/nan. 
-   Setting `-maxiter_noimp 0`  disables this feature. For now, it is only available for 
-   double precision.
+3) -maxiter_noimp (stop after this many iterations without improvement)
+   Added by us to 2.1.11 and official now (upstream commit ea764b32). Only the
+   default differs: 400 (src/solver/lis_solver.c), official 0 (disabled).
+   -maxiter_noimp 0 disables it.
 
+4) lis_matrix.c
+   Debug message of lis_matrix_create() ("c_comm = ... f_comm = ...") commented
+   out; it was printed on every rank in MPI debug builds.
 
-4) Windows ONLY - NOT a distribution change:
-   LIS depends on "Win32.Mak" originally found on the Windows 7.1A SDK. 
-   It contains several definitions that are used by the LIS makefile. 
+5) ILUT: OpenMP block-Jacobi rewritten (src/precon/lis_precon_ilutblk.c, hooks in
+   lis_precon_ilut.c)
+   - the rows of L and U of each thread are stored in chunks of memory, not one
+     malloc per row;
+   - the block of each thread is factorized in reverse Cuthill-McKee order
+     (always on, no option);
+   - quad precision works (-f quad);
+   - USER and OPERATOR matrices, -precon_half and the serial -ilut* variants keep
+     the official code.
+   New defaults: -iluc_drop 0.02 and -iluc_rate 2 (official 0.05 and 5). They are
+   shared by iluc, ilut and ilut-ras; the drop value is also used by sainv.
 
-   On MSVC 2022 it could be installed by the optional package 
-   "C++ Windows XP support for VS 2017 (v141)", and would be installed on 
-   "C:\Program Files (x86)\Microsoft SDKs\Windows\v7.1A\Include\Win32.Mak".
+6) New preconditioner ILUT-RAS (-p ilut-ras, -ilutras_budget <real>)
+   ILUT with overlapped blocks (restricted additive Schwarz): the block of each
+   thread is extended with the most coupled rows of the other blocks, at most
+   budget x its own rows (default 0.1, limited to [0.05, 0.5]). It supports the
+   transposed solve used by BiCG and quad precision. -iluc_drop and -iluc_rate
+   are shared with ILUT. Without OpenMP it is the serial ILUT.
 
-   Unfortunatelly, newer versions of MSVC2026 don't include that package anymore, 
-   so one needs to manually download/setup the file where LIS can find it.
+   Items 5 and 6 change LIS_PARAMS_LEN, LIS_MATRIX_ILU and LIS_PRECON_STRUCT:
+   everything that includes lis.h must be rebuilt.
 
+7) Windows only, NOT a distribution change
+   The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
+   MSVC versions no longer install. Copy it where Lis can find it.
