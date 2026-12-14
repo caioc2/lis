@@ -109,7 +109,7 @@ LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	/* ILUT on CSR runs on the block-Jacobi code (lis_precon_ilutblk.c). */
 	if( solver->A->matrix_type==LIS_MATRIX_CSR )
 	{
-		return lis_precon_create_ilutblk(solver,precon);
+		return lis_precon_create_ilutblk(solver,precon,0.0);
 	}
 
 #ifdef _OPENMP

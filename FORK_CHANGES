@@ -41,6 +41,18 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    Changes LIS_MATRIX_ILU, LIS_PRECON_STRUCT and LIS_SOLVER_STRUCT: everything
    that includes lis.h must be rebuilt.
 
-6) Windows only, NOT a distribution change
+6) New preconditioner ILUT-RAS (-p ilut-ras, -ilutras_budget <real>)
+   ILUT with overlapped blocks (restricted additive Schwarz): the block of each
+   thread is extended with the most coupled rows of the other blocks, at most
+   budget x its own rows (default 0.5, limited to [0.05, 0.5]). It supports the
+   transposed solve used by BiCG and quad precision, and follows -ilut_blk_rcm.
+   -iluc_drop and -iluc_rate are shared with ILUT. Without OpenMP it is the
+   serial ILUT.
+   ILUT-RAS is preconditioner type 12, so LIS_PRECON_TYPE_LEN is 13 and the
+   types of registered user preconditioners start at 13 (they started at 12).
+   Changes LIS_PARAMS_LEN and LIS_PRECON_STRUCT: everything that includes lis.h
+   must be rebuilt.
+
+7) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.

@@ -59,7 +59,8 @@ LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
 	lis_precon_create_none, lis_precon_create_jacobi, lis_precon_create_iluk,
 	lis_precon_create_ssor, lis_precon_create_hybrid, lis_precon_create_is,
 	lis_precon_create_sainv,lis_precon_create_saamg,  lis_precon_create_iluc,
-	lis_precon_create_ilut, lis_precon_create_bjacobi
+	lis_precon_create_ilut, lis_precon_create_bjacobi, NULL,
+	lis_precon_create_ilutras
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -67,7 +68,8 @@ LIS_PRECON_PSD_CREATE_XXX lis_precon_psd_create_xxx[] = {
 	lis_precon_create_none, NULL,                        lis_precon_psd_create_iluk,
 	NULL,                   NULL,                        NULL,
 	NULL,                   lis_precon_psd_create_saamg, NULL,
-	NULL,                   NULL
+	NULL,                   NULL,                        NULL,
+	NULL
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -75,21 +77,24 @@ LIS_PRECON_PSD_UPDATE_XXX lis_precon_psd_update_xxx[] = {
 	NULL,                   NULL,                        lis_precon_psd_update_iluk,
 	NULL,                   NULL,                        NULL,
 	NULL,                   lis_precon_psd_update_saamg, NULL,
-	NULL,                   NULL
+	NULL,                   NULL,                        NULL,
+	NULL
 };
 
 LIS_PSOLVE_XXX lis_psolve_xxx[] = {
 	lis_psolve_none,     lis_psolve_jacobi, lis_psolve_iluk_csr,
 	lis_psolve_ssor,     lis_psolve_hybrid, lis_psolve_none,
 	lis_psolve_sainv,    lis_psolve_saamg,  lis_psolve_iluc,
-	lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds
+	lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds,
+	lis_psolve_ilutblk
 };
 
 LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
 	lis_psolveh_none,     lis_psolveh_jacobi, lis_psolveh_iluk_csr,
 	lis_psolveh_ssor,     lis_psolveh_hybrid, lis_psolveh_none,
 	lis_psolveh_sainv,    lis_psolveh_saamg,  lis_psolveh_iluc,
-	lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds
+	lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds,
+	lis_psolveh_ilutblk
 };
 
 LIS_PRECON_REGISTER *precon_register_top = NULL;
@@ -289,6 +294,9 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
             case LIS_PRECON_TYPE_BJACOBI:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
+            case LIS_PRECON_TYPE_ILUTRAS:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
             default:
                 err = lis_precon_psd_create_xxx[precon_type](solver,*precon);
         }
@@ -372,6 +380,9 @@ LIS_INT lis_precon_psd_update(LIS_SOLVER solver, LIS_PRECON precon)
             case LIS_PRECON_TYPE_BJACOBI:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
+            case LIS_PRECON_TYPE_ILUTRAS:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
             default:
                 err = lis_precon_psd_update_xxx[precon_type](solver,precon);
         }
@@ -420,7 +431,7 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_matrix_ilu_destroy(precon->L);
 		lis_matrix_ilu_destroy(precon->U);
 		lis_matrix_diag_destroy(precon->WD);
-		lis_free2(2,precon->bptr,precon->bindex);
+		lis_free2(4,precon->bptr,precon->bindex,precon->rptr,precon->rindex);
 		if( precon->solver )
 		{
 			lis_vector_destroy(precon->solver->x);
@@ -483,7 +494,7 @@ LIS_INT lis_psolve_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 		return psolve(solver,b,x);
 	}
 
-	if( precon_type<0 || precon_type>LIS_PRECON_TYPE_ADDS )
+	if( precon_type<0 || precon_type>=LIS_PRECON_TYPE_LEN )
 	{
 		LIS_SETERR(LIS_ERR_ILL_ARG,"invalid built-in preconditioner type\n");
 		return LIS_ERR_ILL_ARG;
@@ -524,7 +535,7 @@ LIS_INT lis_psolveh_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 		return psolveh(solver,b,x);
 	}
 
-	if( precon_type<0 || precon_type>LIS_PRECON_TYPE_ADDS )
+	if( precon_type<0 || precon_type>=LIS_PRECON_TYPE_LEN )
 	{
 		LIS_SETERR(LIS_ERR_ILL_ARG,"invalid built-in preconditioner type\n");
 		return LIS_ERR_ILL_ARG;

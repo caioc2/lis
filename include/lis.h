@@ -112,7 +112,7 @@ extern "C" {
 #define LIS_EOPTIONS_SWITCH_MAXITER 11
 #define LIS_EOPTIONS_RVAL 12
 
-#define LIS_PARAMS_LEN 15
+#define LIS_PARAMS_LEN 16
 #define LIS_PARAMS_RESID LIS_OPTIONS_LEN+0
 #define LIS_PARAMS_OMEGA LIS_OPTIONS_LEN+1
 #define LIS_PARAMS_RELAX LIS_OPTIONS_LEN+2
@@ -128,6 +128,7 @@ extern "C" {
 #define LIS_PARAMS_RATE LIS_OPTIONS_LEN+12
 #define LIS_PARAMS_RESID_WEIGHT LIS_OPTIONS_LEN+13
 #define LIS_PARAMS_SAAMG_THETA LIS_OPTIONS_LEN+14
+#define LIS_PARAMS_ILUTRAS_BUDGET LIS_OPTIONS_LEN+15
 
 #define LIS_EPARAMS_LEN 3
 #define LIS_EPARAMS_RESID LIS_EOPTIONS_LEN+0
@@ -235,7 +236,7 @@ extern "C" {
 #define LIS_PRECONNAME_MAX 10
 #define LIS_PRECON_REGISTER_MAX 10
 
-#define LIS_PRECON_TYPE_LEN 12
+#define LIS_PRECON_TYPE_LEN 13
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2
@@ -248,6 +249,7 @@ extern "C" {
 #define LIS_PRECON_TYPE_ILUT 9
 #define LIS_PRECON_TYPE_BJACOBI 10
 #define LIS_PRECON_TYPE_ADDS 11
+#define LIS_PRECON_TYPE_ILUTRAS 12
 #define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
 
 #define LIS_MATRIX_ASSEMBLING 0
@@ -764,10 +766,15 @@ struct LIS_PRECON_STRUCT
 	 * row to its original row. The two numberings are the same unless
 	 * -ilut_blk_rcm reorders the rows of each block. The block count is fixed
 	 * when the factors are built, whatever the thread count is at apply time.
+	 * With ILUT-RAS a block also holds copies of overlap rows, so a row can
+	 * appear in several blocks; rptr/rindex list the factor rows of each
+	 * original row, the owned copy first. Both are NULL for plain ILUT.
 	 */
 	LIS_INT nblk;
 	LIS_INT *bptr;
 	LIS_INT *bindex;
+	LIS_INT *rptr;
+	LIS_INT *rindex;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
