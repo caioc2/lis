@@ -216,9 +216,9 @@ LIS_INT lis_matrix_create(LIS_Comm comm, LIS_MATRIX *Amat)
 	lis_matrix_init(Amat);
 
 	#ifdef USE_MPI
-#if _DEBUG
-	printf("c_comm = %d f_comm = %d\n",MPI_COMM_WORLD,comm);
-#endif
+// #if _DEBUG
+// 	printf("c_comm = %d f_comm = %d\n",MPI_COMM_WORLD,comm);
+// #endif
 		MPI_Comm_size(comm,&int_nprocs);
 		MPI_Comm_rank(comm,&int_my_rank);
 		nprocs = int_nprocs;
@@ -648,7 +648,9 @@ LIS_INT lis_matrix_assemble(LIS_MATRIX A)
 		err = lis_matrix_copy_struct(B,A);
 		if( err ) return err;
 		lis_free(B);
-		if( A->matrix_type==LIS_MATRIX_JAD )
+		/* The JAD conversion assembles B, which already allocated work,
+		 * and A now holds B's pointers. */
+		if( A->matrix_type==LIS_MATRIX_JAD && A->work==NULL )
 		{
 			A->work = (LIS_SCALAR *)lis_malloc(A->n*sizeof(LIS_SCALAR),"lis_matrix_assemble::A->work");
 			if( A->work==NULL )

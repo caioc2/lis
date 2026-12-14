@@ -1,0 +1,20 @@
+Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866cc):
+
+1) lis.h
+   LIS_DEBUG_FUNC_IN and LIS_DEBUG_FUNC_OUT changed to avoid printing messages
+   in debug mode.
+
+2) Windows build with Intel MPI and MSVC (win\configure.bat, win\Makefile.in)
+   The official script assumes that MPI support means the Intel compiler. The new
+   option --enable-impimsvc sets impi=1 but keeps intelc=0, and win\Makefile.in
+   has the directives to link the MPI library with MSVC.
+
+3) lis_matrix.c
+   - Debug message of lis_matrix_create() ("c_comm = ... f_comm = ...") commented
+     out; it was printed on every rank in MPI debug builds.
+   - lis_matrix_assemble() leaked the work array of a JAD matrix: the conversion
+     already allocates it, and the assemble allocated it again.
+
+4) Windows only, NOT a distribution change
+   The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
+   MSVC versions no longer install. Copy it where Lis can find it.

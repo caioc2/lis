@@ -287,8 +287,10 @@ extern "C" {
 
 
 #if defined(_DEBUG)
-#define LIS_DEBUG_FUNC_IN lis_debug_trace_func(1,__FUNC__)
-#define LIS_DEBUG_FUNC_OUT lis_debug_trace_func(0,__FUNC__)
+//#define LIS_DEBUG_FUNC_IN lis_debug_trace_func(1,__FUNC__)
+//#define LIS_DEBUG_FUNC_OUT lis_debug_trace_func(0,__FUNC__)
+#define LIS_DEBUG_FUNC_IN
+#define LIS_DEBUG_FUNC_OUT
 #else
 #define LIS_DEBUG_FUNC_IN
 #define LIS_DEBUG_FUNC_OUT
