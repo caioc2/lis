@@ -726,6 +726,7 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_INT **index;
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
+	void *chunk;
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
@@ -756,6 +757,17 @@ struct LIS_PRECON_STRUCT
 	void *user_data;
 	/* USERDEF cleanup callback copied from the registry at create time. */
 	LIS_INT (*user_destroy)(struct LIS_PRECON_STRUCT *precon);
+
+	/*
+	 * Block-Jacobi ILUT (lis_precon_ilutblk.c): nblk row blocks, block p
+	 * owns the factor rows bptr[p]..bptr[p+1]-1 and bindex maps a factor
+	 * row to its original row. The two numberings are the same unless
+	 * -ilut_blk_rcm reorders the rows of each block. The block count is fixed
+	 * when the factors are built, whatever the thread count is at apply time.
+	 */
+	LIS_INT nblk;
+	LIS_INT *bptr;
+	LIS_INT *bindex;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -785,6 +797,8 @@ struct LIS_SOLVER_STRUCT
 	LIS_REAL tol;
 	LIS_REAL tol_switch;
 	LIS_INT setup;
+	/* -ilut_blk_rcm: RCM inside each block of the block-Jacobi ILUT. */
+	LIS_INT ilut_blk_rcm;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

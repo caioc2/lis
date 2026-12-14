@@ -288,6 +288,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 
 	/* reset solver->setup */
 	solver->setup = LIS_FALSE;
+	solver->ilut_blk_rcm = 1;
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -1719,6 +1720,24 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	LIS_DEBUG_FUNC_IN;
 
 	err = 0;
+
+	/* -ilut_blk_rcm 0|1: RCM inside each block of the block-Jacobi ILUT. */
+	if(strcmp(arg1,"-ilut_blk_rcm")==0)
+	{
+		if(arg2!=NULL && (strcmp(arg2,"1")==0 ||
+		   strcmp(arg2,"rcm")==0)) solver->ilut_blk_rcm=1;
+		else if(arg2!=NULL && (strcmp(arg2,"0")==0 ||
+		   strcmp(arg2,"none")==0)) solver->ilut_blk_rcm=0;
+		else
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,
+			    "ILUT option expects 0/1 or none/rcm\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
 
 	for(i=0;i<LIS_SOLVER_OPTION_LEN;i++)
 	{

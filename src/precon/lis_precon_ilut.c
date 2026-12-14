@@ -93,6 +93,8 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 		solver->A = A;
 		break;
 	}
+	/* 2.1.15 dropped this error (fixed upstream in 2.1.16) */
+	if( err ) return err;
 
 	LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
@@ -104,6 +106,12 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #define __FUNC__ "lis_precon_create_ilut_csr"
 LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 {
+	/* ILUT on CSR runs on the block-Jacobi code (lis_precon_ilutblk.c). */
+	if( solver->A->matrix_type==LIS_MATRIX_CSR )
+	{
+		return lis_precon_create_ilutblk(solver,precon);
+	}
+
 #ifdef _OPENMP
 	LIS_INT	err;
 	LIS_INT	i,j,k,jj;
@@ -622,6 +630,8 @@ LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 #define __FUNC__ "lis_psolve_ilut_csr"
 LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolve_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,my_rank,is,ie;
@@ -831,6 +841,8 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 #define __FUNC__ "lis_psolveh_ilut_csr"
 LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolveh_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT is,ie,my_rank,nprocs;

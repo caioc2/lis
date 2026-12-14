@@ -21,6 +21,26 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    -maxiter_noimp 0 disables it. The error for a negative value calls it an
    option, not a parameter.
 
-5) Windows only, NOT a distribution change
+5) ILUT: OpenMP block-Jacobi rewritten (src/precon/lis_precon_ilutblk.c, hooks in
+   lis_precon_ilut.c)
+   - ILUT on CSR (other formats are converted to CSR) runs on the new code, with
+     one block of rows per thread;
+   - the rows of L and U of each block are stored in chunks of memory, not one
+     malloc per row, and the factor rows of a block are contiguous;
+   - the block count is fixed when the factors are built, so the preconditioner
+     can be applied with a different number of threads;
+   - each block is factorized in reverse Cuthill-McKee order; -ilut_blk_rcm 0
+     keeps the natural order (default 1);
+   - lis_malloc/lis_free (src/system/lis_memory.c) are safe to call from
+     several threads, because the blocks allocate their rows in parallel;
+   - quad precision (-f quad) and the transposed solve used by BiCG work as in
+     the official code.
+   - a zero or non-finite pivot makes the factorization fail with LIS_BREAKDOWN,
+     and lis_precon_create_ilut returns that error (2.1.15 returned success).
+   The defaults are the official ones (-iluc_drop 0.05, -iluc_rate 5).
+   Changes LIS_MATRIX_ILU, LIS_PRECON_STRUCT and LIS_SOLVER_STRUCT: everything
+   that includes lis.h must be rebuilt.
+
+6) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.

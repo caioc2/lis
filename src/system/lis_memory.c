@@ -108,10 +108,15 @@ void *lis_malloc( size_t size, char *tag )
 
 	addr.ptr = malloc(size + 16);
 	ma = (malloc_address *)malloc(sizeof(malloc_address));
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+	{
 	ma->next = &malloc_address_top;
 	ma->prev = malloc_address_top.prev;
 	ma->prev->next = ma;
 	ma->next->prev = ma;
+	}
 	ma->real_address = addr.ptr;
 	ma->size = size;
 	addr.l += 0xf;
@@ -138,10 +143,15 @@ void *lis_calloc( size_t size, char *tag )
 
 	addr.ptr = malloc(size + 16);
 	ma = (malloc_address *)malloc(sizeof(malloc_address));
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+	{
 	ma->next = &malloc_address_top;
 	ma->prev = malloc_address_top.prev;
 	ma->prev->next = ma;
 	ma->next->prev = ma;
+	}
 	ma->real_address = addr.ptr;
 	ma->size = size;
 	addr.l += 0xf;
@@ -167,7 +177,14 @@ void *lis_realloc( void *p, size_t size )
 	malloc_address *ma;
 	size_t old_size;
 	void *real_address,*address;
+	LIS_INT found;
 
+	found   = 0;
+	address = NULL;
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+	{
 	ma = malloc_address_top.next;
 	while (ma->address)
 	{
@@ -189,8 +206,10 @@ void *lis_realloc( void *p, size_t size )
 		ma->address      = address;
 		ma->real_address = real_address;
 		ma->size         = size;
-		return address;
+		found = 1;
 	}
+	}
+	if( found ) return address;
 	address = realloc(p,size);
 	return address;
 }
@@ -198,7 +217,13 @@ void *lis_realloc( void *p, size_t size )
 void lis_free(void *p)
 {
   malloc_address *ma;
+  LIS_INT found;
 
+  found = 0;
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+  {
   ma = malloc_address_top.next;
   while (ma->address) {
     if (ma->address == p) break;
@@ -207,6 +232,10 @@ void lis_free(void *p)
   if (ma->address) {
     ma->next->prev = ma->prev;
     ma->prev->next = ma->next;
+    found = 1;
+  }
+  }
+  if (found) {
     free(ma->real_address);
 #ifdef USE_MALLOC_TAG
     free(ma->tag);
@@ -224,6 +253,10 @@ void lis_free_mat(LIS_MATRIX A)
 	malloc_address *ma_bak;
 	LIS_INT i;
 
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+	{
 	ma = malloc_address_top.next;
 	for(i=0;i<A->n;i++)
 	{
@@ -258,6 +291,7 @@ void lis_free_mat(LIS_MATRIX A)
 			free(ma);
 			ma = ma_bak;
 		}
+	}
 	}
 	return;
 }
@@ -310,16 +344,20 @@ void lis_free_all()
 LIS_INT lis_is_malloc( void *p )
 {
 	malloc_address *ma;
+	LIS_INT found;
 
+	found = LIS_FALSE;
+#ifdef _OPENMP
+#pragma omp critical(lis_memory_registry)
+#endif
+	{
 	ma = malloc_address_top.next;
 	while (ma->address)
 	{
 	    if (ma->address == p) break;
 		ma = ma->next;
 	}
-	if (ma->address)
-	{
-		return LIS_TRUE;
+	if (ma->address) found = LIS_TRUE;
 	}
-	return LIS_FALSE;
+	return found;
 }
