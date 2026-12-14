@@ -15,6 +15,12 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    - lis_matrix_assemble() leaked the work array of a JAD matrix: the conversion
      already allocates it, and the assemble allocated it again.
 
-4) Windows only, NOT a distribution change
+4) -maxiter_noimp (stop after this many iterations without improvement)
+   Added by us to 2.1.11 and official now (upstream commit ea764b32). Only the
+   default differs: 400 (src/solver/lis_solver.c), official 0 (disabled).
+   -maxiter_noimp 0 disables it. The error for a negative value calls it an
+   option, not a parameter.
+
+5) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.
