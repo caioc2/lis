@@ -43,6 +43,7 @@
 
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
 #include "lislib.h"
 
 /************************************************
@@ -324,10 +325,10 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 	ro  = f->bptr[p];
 	nl  = f->bptr[p+1]-ro;
 	E   = f->bpos ? &f->bpos[ro] : NULL;
-	tw  = &f->w[p*(nmax+1)];
-	twn = &f->wn[p*nmax];
-	tj  = &f->jbuf[p*nmax];
-	ti  = &f->iw[p*nmax];
+	tw  = &f->w[(size_t)p*((size_t)nmax+1)];
+	twn = &f->wn[(size_t)p*nmax];
+	tj  = &f->jbuf[(size_t)p*nmax];
+	ti  = &f->iw[(size_t)p*nmax];
 
 	for(l=0;l<nl;l++) ti[l] = -1;
 
@@ -359,6 +360,8 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 				if( col<is || col>=ie ) continue;
 				col -= is;
 			}
+			/* A repeated off-diagonal column would overrun the row scratch */
+			if( col!=l && ti[col]!=-1 ) return LIS_ERR_ILL_ARG;
 			t = A->value[j];
 			tnorm += rt;
 			k++;
@@ -382,7 +385,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 				tw[jpos] = t;
 			}
 		}
-		tnorm   = tnorm / (double)k;
+		tnorm   = k ? tnorm / (double)k : 0.0;
 		tolnorm = tol * tnorm;
 
 		j = -1;
@@ -523,13 +526,16 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	LIS_INT	i,j,k,p,g,is,ie,nl,nprocs,nmax,ntot,n,lfil,csz;
 	LIS_SCALAR m;
 	LIS_MATRIX A;
-	LIS_MATRIX_ILU L,U;
-	LIS_VECTOR D,temp;
-	LIS_INT *bptr,*bpos,*rptr,*rindex,*fill,**ring,*perm;
+	LIS_MATRIX_ILU L=NULL,U=NULL;
+	LIS_VECTOR D=NULL,temp=NULL;
+	LIS_INT *bptr=NULL,*bpos=NULL,*rptr=NULL,*rindex=NULL,*fill=NULL,**ring=NULL,*perm=NULL;
 	struct LIS_ILUTBLK_STRUCT f;
+	double requested_fill;
+	size_t work_bytes;
 
 	LIS_DEBUG_FUNC_IN;
 
+	memset(&f,0,sizeof(f));
 	A      = solver->A;
 	n      = A->n;
 	f.A    = A;
@@ -537,17 +543,21 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	f.tol  = solver->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN];
 	m      = solver->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN];
 	#ifdef _OPENMP
-		lfil   = (LIS_INT)((double)A->nnz/(2.0*n))*m;
+		requested_fill = n ? floor((double)A->nnz/(2.0*n))*(double)m : 0.0;
 		nprocs = omp_get_max_threads();
 	#else
-		lfil   = (LIS_INT)(((double)A->nnz/(2.0*n))*m);
+		requested_fill = n ? ((double)A->nnz/(2.0*n))*(double)m : 0.0;
 		nprocs = 1;
 	#endif
+	if( !isfinite(requested_fill) || requested_fill<0.0 ) return LIS_ERR_ILL_ARG;
+	/* A row keeps at most n entries; this also avoids an out-of-range cast */
+	lfil = requested_fill>=(double)n ? n : (LIS_INT)requested_fill;
 	f.nprocs = nprocs;
 	f.bad    = -1;
 	f.lfil   = lfil;
 
-	perm = (LIS_INT *)lis_malloc(2*n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
+	if( n<0 || (size_t)n>SIZE_MAX/(2*sizeof(LIS_INT)) ) return LIS_OUT_OF_MEMORY;
+	perm = (LIS_INT *)lis_malloc(2*(size_t)n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
 	if( perm==NULL )
 	{
 		LIS_SETERR_MEM(2*n*sizeof(LIS_INT));
@@ -561,11 +571,11 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	if( bptr==NULL )
 	{
 		LIS_SETERR_MEM((nprocs+1)*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		err = LIS_OUT_OF_MEMORY;
+		goto fail;
 	}
 	f.bptr = bptr;
 
-	ring = NULL;
 	for(p=0;p<nprocs;p++) bptr[p+1] = 0;
 	if( budget>0.0 )
 	{
@@ -573,7 +583,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		if( ring==NULL )
 		{
 			LIS_SETERR_MEM(nprocs*sizeof(LIS_INT *));
-			return LIS_OUT_OF_MEMORY;
+			err = LIS_OUT_OF_MEMORY;
+			goto fail;
 		}
 		err = LIS_SUCCESS;
 		#ifdef _OPENMP
@@ -587,15 +598,16 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 			{
 				bptr[p+1] = 0;
 				ring[p]   = NULL;
+				#ifdef _OPENMP
+				#pragma omp critical(lis_ilutblk_err)
+				#endif
 				err = LIS_OUT_OF_MEMORY;
 			}
 		}
 		if( err )
 		{
 			LIS_SETERR_MEM(n*sizeof(LIS_INT));
-			for(p=0;p<nprocs;p++) lis_free(ring[p]);
-			lis_free2(3,ring,bptr,perm);
-			return err;
+			goto fail;
 		}
 	}
 
@@ -623,7 +635,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		if( bpos==NULL || rptr==NULL || rindex==NULL || fill==NULL )
 		{
 			LIS_SETERR_MEM(ntot*sizeof(LIS_INT));
-			return LIS_OUT_OF_MEMORY;
+			err = LIS_OUT_OF_MEMORY;
+			goto fail;
 		}
 		for(p=0;p<nprocs;p++)
 		{
@@ -636,6 +649,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 			lis_free(ring[p]);
 		}
 		lis_free(ring);
+		ring = NULL;
 		for(i=0;i<=n;i++) rptr[i] = 0;
 		for(i=0;i<ntot;i++) rptr[f.perm[bpos[i]]+1]++;
 		for(i=0;i<n;i++) rptr[i+1] += rptr[i];
@@ -651,23 +665,22 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 			}
 		}
 		lis_free(fill);
+		fill = NULL;
 	}
 	f.bpos = bpos;
 
-	L = NULL;
-	U = NULL;
 	err = lis_matrix_ilu_create(ntot,1,&L);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_matrix_ilu_create(ntot,1,&U);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_matrix_ilu_setCR(L);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_matrix_ilu_setCR(U);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_vector_create(A->comm,&D);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_vector_set_size(D,ntot,0);
-	if( err ) return err;
+	if( err ) goto fail;
 	f.L    = L;
 	f.U    = U;
 	f.diag = D->value;
@@ -677,9 +690,9 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	else
 	#endif
 	err = lis_vector_create(A->comm,&temp);
-	if( err ) return err;
+	if( err ) goto fail;
 	err = lis_vector_set_size(temp,ntot,0);
-	if( err ) return err;
+	if( err ) goto fail;
 
 	f.la =
 		(struct LIS_ILUTBLK_ARENA *)lis_malloc(
@@ -688,7 +701,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	if( f.la==NULL )
 	{
 		LIS_SETERR_MEM(2*nprocs*sizeof(struct LIS_ILUTBLK_ARENA));
-		return LIS_OUT_OF_MEMORY;
+		err = LIS_OUT_OF_MEMORY;
+		goto fail;
 	}
 	f.ua = &f.la[nprocs];
 	memset(f.la,0,2*nprocs*sizeof(struct LIS_ILUTBLK_ARENA));
@@ -697,19 +711,24 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	csz = _max(csz,lfil+1);
 	for(p=0;p<2*nprocs;p++) f.la[p].csz = csz;
 
-	f.w =
-		(LIS_SCALAR *)lis_malloc(
-			nprocs*((2*nmax+1)*sizeof(LIS_SCALAR)+2*nmax*sizeof(LIS_INT)),
-			"lis_precon_create_ilutblk::w");
+	/* Check the scratch size before multiplying */
+	if( (size_t)nmax>(SIZE_MAX-sizeof(LIS_SCALAR))/(2*(sizeof(LIS_SCALAR)+sizeof(LIS_INT))) ||
+	    (size_t)nprocs>SIZE_MAX/(sizeof(LIS_SCALAR)+2*(size_t)nmax*(sizeof(LIS_SCALAR)+sizeof(LIS_INT))) )
+	{
+		err = LIS_OUT_OF_MEMORY;
+		goto fail;
+	}
+	work_bytes = (size_t)nprocs*(sizeof(LIS_SCALAR)+2*(size_t)nmax*(sizeof(LIS_SCALAR)+sizeof(LIS_INT)));
+	f.w = (LIS_SCALAR *)lis_malloc(work_bytes,"lis_precon_create_ilutblk::w");
 	if( f.w==NULL )
 	{
-		LIS_SETERR_MEM(
-			nprocs*((2*nmax+1)*sizeof(LIS_SCALAR)+2*nmax*sizeof(LIS_INT)));
-		return LIS_OUT_OF_MEMORY;
+		LIS_SETERR_MEM(work_bytes);
+		err = LIS_OUT_OF_MEMORY;
+		goto fail;
 	}
-	f.wn   = f.w + nprocs*(nmax+1);
-	f.jbuf = (LIS_INT *)(f.wn + nprocs*nmax);
-	f.iw   = f.jbuf + nprocs*nmax;
+	f.wn   = f.w + (size_t)nprocs*((size_t)nmax+1);
+	f.jbuf = (LIS_INT *)(f.wn + (size_t)nprocs*nmax);
+	f.iw   = f.jbuf + (size_t)nprocs*nmax;
 
 	err = LIS_SUCCESS;
 	#ifdef _OPENMP
@@ -727,26 +746,27 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		}
 	}
 	lis_free(f.w);
+	f.w = NULL;
 
 	lis_ilutblk_attach(f.la,nprocs,L);
 	lis_ilutblk_attach(f.ua,nprocs,U);
 	lis_free(f.la);
+	f.la = NULL;
 	if( err )
 	{
 		if( err==LIS_BREAKDOWN )
 		{
 			LIS_SETERR1(LIS_BREAKDOWN,"ILUT: zero or non-finite pivot at row %D (0-based)\n",f.bad);
 		}
+		else if( err==LIS_ERR_ILL_ARG )
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,"ILUT: duplicate off-diagonal entry in a block row\n");
+		}
 		else
 		{
 			LIS_SETERR(LIS_ERR_OUT_OF_MEMORY,"ILUT: out of memory while factorizing the blocks\n");
 		}
-		lis_matrix_ilu_destroy(L);
-		lis_matrix_ilu_destroy(U);
-		lis_vector_destroy(D);
-		lis_vector_destroy(temp);
-		lis_free2(5,perm,bptr,bpos,rptr,rindex);
-		return err;
+		goto fail;
 	}
 
 	if( bpos )
@@ -770,6 +790,27 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+
+fail:
+	lis_free(f.w);
+	if( f.la )
+	{
+		lis_ilutblk_attach(f.la,nprocs,L);
+		lis_ilutblk_attach(f.ua,nprocs,U);
+		lis_free(f.la);
+	}
+	if( ring )
+	{
+		for(p=0;p<nprocs;p++) lis_free(ring[p]);
+		lis_free(ring);
+	}
+	lis_free(fill);
+	lis_free2(5,perm,bptr,bpos,rptr,rindex);
+	lis_matrix_ilu_destroy(L);
+	lis_matrix_ilu_destroy(U);
+	lis_vector_destroy(D);
+	lis_vector_destroy(temp);
+	return err;
 }
 
 #undef __FUNC__
@@ -796,7 +837,7 @@ LIS_INT lis_precon_create_ilutras(LIS_SOLVER solver, LIS_PRECON precon)
 		if( err ) return err;
 		lis_matrix_set_type(B,LIS_MATRIX_CSR);
 		err = lis_matrix_convert(A,B);
-		if( err ) return err;
+		if( err ) { lis_matrix_destroy(B); return err; }
 		solver->A = B;
 		err = lis_precon_create_ilutblk(solver,precon,budget);
 		lis_matrix_destroy(B);
@@ -1090,7 +1131,7 @@ LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			}
 			for(i=bptr[p];i<bptr[p+1];i++)
 			{
-				t  = conj(diag[i]*y[i]);
+				t  = conj(diag[i])*y[i];
 				y[i] = t;
 				ri = U->index[i];
 				rv = U->value[i];

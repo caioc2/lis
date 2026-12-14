@@ -84,7 +84,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 		if( err ) return err;
 		lis_matrix_set_type(B,LIS_MATRIX_CSR);
 		err = lis_matrix_convert(A,B);
-		if( err ) return err;
+		if( err ) { lis_matrix_destroy(B); return err; }
 		solver->A = B;
 		err = lis_precon_create_ilut_csr(solver,precon);
 		lis_psolve_xxx[LIS_PRECON_TYPE_ILUT]  = lis_psolve_ilut_csr;
