@@ -68,6 +68,18 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    BSR and VBR keep the code of 2.1.15. The old CSR ILUT and ILU(k) code,
    unreachable after 5) and 7), is removed.
 
-8) Windows only, NOT a distribution change
+8) Transposed products without nprocs copies of the vector
+   (src/matvec/lis_matvec_csr.c, src/precision/lis_precision_matvec.c,
+   src/matrix/lis_matrix_ilu.c)
+   lis_matvech_csr (double and quad) and lis_matvec_ilu allocated nprocs x np
+   scalars on every call and summed them. Each thread now writes the columns of
+   its own rows straight into y, and the other columns it touches into a window
+   kept in a cache on the matrix; after a barrier the owner of each part of y
+   adds the windows that overlap it. Deterministic, no atomics. The cache is
+   rebuilt when the thread count or the matrix changes, and freed with the
+   matrix. Adds mvh_cache to LIS_MATRIX and LIS_MATRIX_ILU: everything that
+   includes lis.h must be rebuilt.
+
+9) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.

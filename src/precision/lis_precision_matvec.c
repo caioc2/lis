@@ -250,17 +250,98 @@ void lis_matvec_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 	}
 }
 
+#ifdef _OPENMP
+/* Quad y = A^T x with the windows of lis_matvech_csr (see there). Returns
+   LIS_FALSE if the windows cannot be allocated. */
+static LIS_INT lis_matvech_csr_mp_win(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
+{
+	LIS_INT k,n,nprocs;
+	LIS_MATVECH_CACHE *c;
+	LIS_SCALAR *x,*y,*xl,*yl;
+
+	n      = A->n;
+	nprocs = omp_get_max_threads();
+	c = lis_matvech_csr_cache(A,nprocs,1);
+	if( c==NULL ) return LIS_FALSE;
+	x  = X->value;
+	xl = X->value_lo;
+	y  = Y->value;
+	yl = Y->value_lo;
+
+	#pragma omp parallel private(k)
+	{
+		#pragma omp for schedule(static,1)
+		for(k=0;k<nprocs;k++)
+		{
+			LIS_INT i,j,jj,p,lo,ys,ye,ie;
+			LIS_INT *ptr,*ind;
+			LIS_SCALAR *val,*ph,*pl;
+			LIS_QUAD_DECLAR;
+
+			ys = c->ys[k];
+			ye = c->ys[k+1];
+			ie = ye<n ? ye : n;
+			lo = c->lo[k];
+			lis_matvech_cache_zero(c,k,1);
+			if( A->is_splited )
+			{
+				for(i=ys;i<ye;i++)
+				{
+					#ifndef USE_SSE2
+						LIS_QUAD_MULD(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+					#else
+						LIS_QUAD_MULD_SSE2(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+					#endif
+				}
+			}
+			else
+			{
+				for(i=ys;i<ye;i++) y[i] = yl[i] = 0.0;
+			}
+			for(p=0;p<(A->is_splited ? 2 : 1);p++)
+			{
+				ptr = A->is_splited ? (p==0 ? A->L->ptr   : A->U->ptr)   : A->ptr;
+				ind = A->is_splited ? (p==0 ? A->L->index : A->U->index) : A->index;
+				val = A->is_splited ? (p==0 ? A->L->value : A->U->value) : A->value;
+				for(i=ys;i<ie;i++)
+				{
+					for(j=ptr[i];j<ptr[i+1];j++)
+					{
+						jj = ind[j];
+						if( jj<ys )      { ph = &c->w[c->offl[k]+jj-lo]; pl = &c->wl[c->offl[k]+jj-lo]; }
+						else if( jj<ye ) { ph = &y[jj];                  pl = &yl[jj]; }
+						else             { ph = &c->w[c->offr[k]+jj-ye]; pl = &c->wl[c->offr[k]+jj-ye]; }
+						#ifndef USE_SSE2
+							LIS_QUAD_FMAD(*ph,*pl,*ph,*pl,x[i],xl[i],val[j]);
+						#else
+							LIS_QUAD_FMAD_SSE2(*ph,*pl,*ph,*pl,x[i],xl[i],val[j]);
+						#endif
+					}
+				}
+			}
+		}
+		/* implicit barrier: all windows are complete */
+		#pragma omp for schedule(static,1)
+		for(k=0;k<nprocs;k++)
+		{
+			lis_matvech_cache_reduce(c,k,y,yl);
+		}
+	}
+	return LIS_TRUE;
+}
+#endif
+
 void lis_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 {
 	LIS_INT	i,j,js,je,jj;
 	LIS_INT	n,np;
 	LIS_QUAD_PTR tt0;
 	LIS_SCALAR *x,*y,*xl,*yl;
-	#ifdef _OPENMP
-		LIS_INT k,nprocs;
-		LIS_SCALAR *ww,*wwl;
-	#endif
 	LIS_QUAD_DECLAR;
+
+	#ifdef _OPENMP
+	if( lis_matvech_csr_mp_win(A,X,Y) ) return;
+	#endif
 
 	n    = A->n;
 	np   = A->np;
@@ -272,69 +353,6 @@ void lis_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 	tt0.lo = &X->work[1];
 	if( A->is_splited )
 	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			ww  = (LIS_SCALAR *)lis_malloc( 2*nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_csr_mp::ww" );
-			wwl = &ww[nprocs*np];
-			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,js,je,jj,k,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
-			#else
-				#pragma omp parallel private(i,j,js,je,jj,k,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
-			#endif
-			{
-				k = omp_get_thread_num();
-				#pragma omp for
-				for(j=0;j<nprocs;j++)
-				{
-					memset( &ww[j*np], 0, np*sizeof(LIS_SCALAR) );
-					memset( &wwl[j*np], 0, np*sizeof(LIS_SCALAR) );
-				}
-				#pragma omp for 
-				for(i=0; i<n; i++)
-				{
-					js = A->L->ptr[i];
-					je = A->L->ptr[i+1];
-					for(j=js;j<je;j++)
-					{
-						jj  = k*np+A->L->index[j];
-						#ifndef USE_SSE2
-							LIS_QUAD_FMAD(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->L->value[j]);
-						#else
-							LIS_QUAD_FMAD_SSE2(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->L->value[j]);
-						#endif
-					}
-					js = A->U->ptr[i];
-					je = A->U->ptr[i+1];
-					for(j=js;j<je;j++)
-					{
-						jj  = k*np+A->U->index[j];
-						#ifndef USE_SSE2
-						LIS_QUAD_FMAD(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->U->value[j]);
-						#else
-							LIS_QUAD_FMAD_SSE2(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->U->value[j]);
-						#endif
-					}
-				}
-				#pragma omp for 
-				for(i=0;i<np;i++)
-				{
-					#ifndef USE_SSE2
-					LIS_QUAD_MULD(y[i],yl[i],x[i],xl[i],A->D->value[i]);
-					#else
-						LIS_QUAD_MULD_SSE2(y[i],yl[i],x[i],xl[i],A->D->value[i]);
-					#endif
-					for(j=0;j<nprocs;j++)
-					{
-						#ifndef USE_SSE2
-							LIS_QUAD_ADD(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#else
-							LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#endif
-					}
-				}
-			}
-			lis_free(ww);
-		#else
 			for(i=0; i<np; i++)
 			{
 				#ifndef USE_SSE2
@@ -368,58 +386,9 @@ void lis_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 					#endif
 				}
 			}
-		#endif
 	}
 	else
 	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			ww  = (LIS_SCALAR *)lis_malloc( 2*nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_csr_mp::ww" );
-			wwl = &ww[nprocs*np];
-			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,js,je,jj,k,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
-			#else
-				#pragma omp parallel private(i,j,js,je,jj,k,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
-			#endif
-			{
-				k = omp_get_thread_num();
-				#pragma omp for
-				for(j=0;j<nprocs;j++)
-				{
-					memset( &ww[j*np], 0, np*sizeof(LIS_SCALAR) );
-					memset( &wwl[j*np], 0, np*sizeof(LIS_SCALAR) );
-				}
-				#pragma omp for 
-				for(i=0; i<n; i++)
-				{
-					js = A->ptr[i];
-					je = A->ptr[i+1];
-					for(j=js;j<je;j++)
-					{
-						jj  = k*np+A->index[j];
-						#ifndef USE_SSE2
-							LIS_QUAD_FMAD(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->value[j]);
-						#else
-							LIS_QUAD_FMAD_SSE2(ww[jj],wwl[jj],ww[jj],wwl[jj],x[i],xl[i],A->value[j]);
-						#endif
-					}
-				}
-				#pragma omp for 
-				for(i=0;i<np;i++)
-				{
-					y[i] = yl[i] = 0.0;
-					for(j=0;j<nprocs;j++)
-					{
-						#ifndef USE_SSE2
-							LIS_QUAD_ADD(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#else
-							LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#endif
-					}
-				}
-			}
-			lis_free(ww);
-		#else
 			for(i=0; i<np; i++)
 			{
 				y[i]  = 0.0;
@@ -441,7 +410,6 @@ void lis_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 					#endif
 				}
 			}
-		#endif
 	}
 }
 
@@ -451,11 +419,11 @@ void lis_matvech_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 	LIS_INT	n,np;
 	LIS_QUAD_PTR tt0;
 	LIS_SCALAR *x,*y,*xl,*yl;
-	#ifdef _OPENMP
-		LIS_INT k,nprocs;
-		LIS_SCALAR *ww,*wwl;
-	#endif
 	LIS_QUAD_DECLAR;
+
+	#ifdef _OPENMP
+	if( lis_matvech_csr_mp_win(A,X,Y) ) return;
+	#endif
 
 	n    = A->n;
 	np   = A->np;
@@ -467,78 +435,6 @@ void lis_matvech_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 	tt0.lo = &X->work[2];
 	if( A->is_splited )
 	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			ww  = (LIS_SCALAR *)lis_malloc( 2*nprocs*np*sizeof(LIS_SCALAR), "lis_matvech_csr_mp2::ww" );
-			wwl = &ww[nprocs*np];
-			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,js,je,j0,j1,k,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
-			#else
-				#pragma omp parallel private(i,j,js,je,j0,j1,k,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
-			#endif
-			{
-				k = omp_get_thread_num();
-				#pragma omp for
-				for(i=0; i<np; i++)
-				{
-					#ifndef USE_SSE2
-					LIS_QUAD_MULD(ww[i],wwl[i],x[i],xl[i],A->D->value[i]);
-					#else
-					LIS_QUAD_MULD_SSE2(ww[i],wwl[i],x[i],xl[i],A->D->value[i]);
-					#endif
-				}
-				#pragma omp for 
-				for(i=0; i<n; i++)
-				{
-					js = A->L->ptr[i];
-					je = A->L->ptr[i+1];
-					for(j=js;j<je-1;j+=2)
-					{
-						j0  = k*np + A->L->index[j];
-						j1  = k*np + A->L->index[j+1];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD2_SSE2_STSD(ww[j0],wwl[j0],ww[j1],wwl[j1],ww[j0],wwl[j0],ww[j1],wwl[j1],x[i],xl[i],x[i],xl[i],A->L->value[j]);
-						#endif
-					}
-					for(;j<je;j++)
-					{
-						j0  = A->L->index[j];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD_SSE2(ww[j0],wwl[j0],ww[j0],wwl[j0],x[i],xl[i],A->L->value[j]);
-						#endif
-					}
-					js = A->U->ptr[i];
-					je = A->U->ptr[i+1];
-					for(j=js;j<je-1;j+=2)
-					{
-						j0  = k*np + A->U->index[j];
-						j1  = k*np + A->U->index[j+1];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD2_SSE2_STSD(ww[j0],wwl[j0],ww[j1],wwl[j1],ww[j0],wwl[j0],ww[j1],wwl[j1],x[i],xl[i],x[i],xl[i],A->U->value[j]);
-						#endif
-					}
-					for(;j<je;j++)
-					{
-						j0  = A->U->index[j];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD_SSE2(ww[j0],wwl[j0],ww[j0],wwl[j0],x[i],xl[i],A->U->value[j]);
-						#endif
-					}
-				}
-				#pragma omp for 
-				for(i=0;i<np;i++)
-				{
-					y[i] = yl[i] = 0.0;
-					for(j=0;j<nprocs;j++)
-					{
-						#ifdef USE_SSE2
-							LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#endif
-					}
-				}
-			}
-			lis_free(ww);
-		#else
 			for(i=0; i<np; i++)
 			{
 				#ifndef USE_SSE2
@@ -584,62 +480,9 @@ void lis_matvech_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 					#endif
 				}
 			}
-		#endif
 	}
 	else
 	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			ww  = (LIS_SCALAR *)lis_malloc( 2*nprocs*np*sizeof(LIS_SCALAR), "lis_matvech_csr_mp2::ww" );
-			wwl = &ww[nprocs*np];
-			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,js,je,j0,j1,k,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
-			#else
-				#pragma omp parallel private(i,j,js,je,j0,j1,k,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
-			#endif
-			{
-				k = omp_get_thread_num();
-				#pragma omp for
-				for(j=0;j<nprocs;j++)
-				{
-					memset( &ww[j*np], 0, np*sizeof(LIS_SCALAR) );
-					memset( &wwl[j*np], 0, np*sizeof(LIS_SCALAR) );
-				}
-				#pragma omp for 
-				for(i=0; i<n; i++)
-				{
-					js = A->ptr[i];
-					je = A->ptr[i+1];
-					for(j=js;j<je-1;j+=2)
-					{
-						j0  = k*np + A->index[j];
-						j1  = k*np + A->index[j+1];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD2_SSE2_STSD(ww[j0],wwl[j0],ww[j1],wwl[j1],ww[j0],wwl[j0],ww[j1],wwl[j1],x[i],xl[i],x[i],xl[i],A->value[j]);
-						#endif
-					}
-					for(;j<je;j++)
-					{
-						j0  = A->index[j];
-						#ifdef USE_SSE2
-							LIS_QUAD_FMAD_SSE2(ww[j0],wwl[j0],ww[j0],wwl[j0],x[i],xl[i],A->value[j]);
-						#endif
-					}
-				}
-				#pragma omp for 
-				for(i=0;i<np;i++)
-				{
-					y[i] = yl[i] = 0.0;
-					for(j=0;j<nprocs;j++)
-					{
-						#ifdef USE_SSE2
-							LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],ww[j*np+i],wwl[j*np+i]);
-						#endif
-					}
-				}
-			}
-			lis_free(ww);
-		#else
 			for(i=0; i<np; i++)
 			{
 				y[i]  = 0.0;
@@ -665,7 +508,6 @@ void lis_matvech_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 					#endif
 				}
 			}
-		#endif
 	}
 }
 #endif

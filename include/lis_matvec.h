@@ -77,6 +77,19 @@ typedef void (*LIS_MATVEC_XXX)(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[]);
 typedef void (*LIS_MATVEC_XXXP)(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y);
 typedef LIS_INT (*LIS_MATVEC_FUNC)(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y);
 
+/* Work windows of the transposed products (lis_matvech_csr and friends) */
+typedef struct
+{
+	void      *owner;              /* the cache is valid only for this matrix */
+	LIS_INT    nprocs,n,np,nnz,is_splited;
+	void      *index,*index2;      /* structure the windows were built for */
+	LIS_INT   *ys;                 /* part k owns y[ys[k]..ys[k+1]-1] */
+	LIS_INT   *lo,*hi;             /* columns touched by part k */
+	LIS_INT   *offl,*offr;         /* start of the left / right window in w */
+	LIS_INT    len;                /* length of w (and wl) */
+	LIS_SCALAR *w,*wl;             /* windows; wl: low parts for quad */
+} LIS_MATVECH_CACHE;
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -90,6 +103,14 @@ extern "C"
 
 	extern void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[]);
 	extern void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[]);  
+	extern void lis_matvech_csr_cache_free(LIS_MATRIX A);
+	extern LIS_MATVECH_CACHE *lis_matvech_csr_cache(LIS_MATRIX A, LIS_INT nprocs, LIS_INT quad);
+	extern LIS_MATVECH_CACHE *lis_matvech_cache_create(LIS_INT n, LIS_INT np, LIS_INT nprocs);
+	extern LIS_INT lis_matvech_cache_alloc(LIS_MATVECH_CACHE *c, LIS_INT quad);
+	extern void lis_matvech_cache_destroy(LIS_MATVECH_CACHE *c);
+	extern void lis_matvech_cache_zero(LIS_MATVECH_CACHE *c, LIS_INT k, LIS_INT quad);
+	extern void lis_matvech_cache_reduce(LIS_MATVECH_CACHE *c, LIS_INT k, LIS_SCALAR *y, LIS_SCALAR *yl);
+	extern void lis_matrix_ilu_cache_free(LIS_MATRIX_ILU LU);
 	extern void lis_matvec_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y);
 	extern void lis_matvec_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y);
 	extern void lis_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y);  

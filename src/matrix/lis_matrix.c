@@ -384,6 +384,7 @@ LIS_INT lis_matrix_storage_destroy(LIS_MATRIX Amat)
 
 	if( Amat )
 	{
+		lis_matvech_csr_cache_free(Amat);
 		if( Amat->is_destroy )
 		{
 			if( Amat->ptr ) lis_free( Amat->ptr );
@@ -448,6 +449,7 @@ LIS_INT lis_matrix_destroy(LIS_MATRIX Amat)
 		Amat->operator_A = NULL;
 		Amat->operator_B = NULL;
 		if( !Amat->is_fallocated ) lis_matrix_storage_destroy(Amat);
+		lis_matvech_csr_cache_free(Amat);
 		lis_matrix_DLU_destroy(Amat);
 		lis_matrix_diag_destroy(Amat->WD);
 		if( Amat->l2g_map ) lis_free( Amat->l2g_map );

@@ -714,6 +714,9 @@ struct LIS_MATRIX_STRUCT
 	LIS_SCALAR operator_alpha;
 	LIS_SCALAR operator_beta;
 	LIS_VECTOR operator_work;
+
+	/* Work windows of lis_matvech_csr, built on first use and owned by this matrix. */
+	void *mvh_cache;
 };
 typedef struct LIS_MATRIX_STRUCT *LIS_MATRIX;
 
@@ -729,6 +732,8 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
 	void *chunk;
+	/* Work windows of lis_matvec_ilu, built on first use and owned by this matrix. */
+	void *mvh_cache;
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
