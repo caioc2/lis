@@ -761,14 +761,14 @@ struct LIS_PRECON_STRUCT
 	LIS_INT (*user_destroy)(struct LIS_PRECON_STRUCT *precon);
 
 	/*
-	 * Block-Jacobi ILUT (lis_precon_ilutblk.c): nblk row blocks, block p
+	 * Block-Jacobi ILUT and ILU(k) (lis_precon_ilutblk.c): nblk row blocks, block p
 	 * owns the factor rows bptr[p]..bptr[p+1]-1 and bindex maps a factor
 	 * row to its original row. The two numberings are the same unless
-	 * -ilut_blk_rcm reorders the rows of each block. The block count is fixed
+	 * -ilut_blk_rcm (ILUT) or -ilu_blk_rcm (ILU(k)) reorders the rows of each block. The block count is fixed
 	 * when the factors are built, whatever the thread count is at apply time.
 	 * With ILUT-RAS a block also holds copies of overlap rows, so a row can
 	 * appear in several blocks; rptr/rindex list the factor rows of each
-	 * original row, the owned copy first. Both are NULL for plain ILUT.
+	 * original row, the owned copy first. Both are NULL for ILUT and ILU(k).
 	 */
 	LIS_INT nblk;
 	LIS_INT *bptr;
@@ -804,8 +804,9 @@ struct LIS_SOLVER_STRUCT
 	LIS_REAL tol;
 	LIS_REAL tol_switch;
 	LIS_INT setup;
-	/* -ilut_blk_rcm: RCM inside each block of the block-Jacobi ILUT. */
+	/* -ilut_blk_rcm / -ilu_blk_rcm: RCM inside each block of the block-Jacobi ILUT / ILU(k). */
 	LIS_INT ilut_blk_rcm;
+	LIS_INT ilu_blk_rcm;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

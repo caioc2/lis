@@ -154,6 +154,8 @@ extern "C"
 	extern LIS_INT lis_precon_create_ilutras(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_psolve_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+	extern LIS_INT lis_precon_create_ilukblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_INT symbolic_only);
+	extern LIS_INT lis_precon_update_ilukblk(LIS_SOLVER solver, LIS_PRECON precon);
 
 /********************/
 /* Additive Schwarz */

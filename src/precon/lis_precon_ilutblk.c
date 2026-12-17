@@ -41,6 +41,7 @@
 #endif
 #endif
 
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
@@ -49,12 +50,16 @@
 /************************************************
  * lis_precon_create_ilutblk
  * lis_precon_create_ilutras
+ * lis_precon_create_ilukblk
+ * lis_precon_update_ilukblk
  * lis_psolve_ilutblk
  * lis_psolveh_ilutblk
  ************************************************/
 
 #define LIS_ILUTBLK_CHUNK 262144
 #define LIS_ILUTBLK_HDR 16
+#define LIS_ILUKBLK_SYMBOLIC 1
+#define LIS_ILUKBLK_NUMERIC  2
 
 struct LIS_ILUTBLK_ARENA
 {
@@ -70,6 +75,7 @@ struct LIS_ILUTBLK_STRUCT
 	LIS_MATRIX_ILU L,U;
 	LIS_SCALAR *diag,tol;
 	LIS_INT n,nprocs,nmax,lfil;
+	LIS_INT levfill,mode;	/* levfill<0: ILUT; otherwise ILU(levfill) with the LIS_ILUKBLK_* steps of mode */
 	LIS_INT bad;
 	LIS_INT *perm,*pos,*bptr,*bpos;
 	struct LIS_ILUTBLK_ARENA *la,*ua;
@@ -87,6 +93,22 @@ static LIS_INT lis_ilutblk_row(struct LIS_ILUTBLK_ARENA *a, LIS_INT len, LIS_INT
 	{
 		*index = NULL;
 		*value = NULL;
+		return LIS_SUCCESS;
+	}
+	if( len>a->csz )
+	{
+		/* A row longer than a chunk gets a chunk of its own; the current chunk stays in use */
+		c = (char *)lis_malloc(LIS_ILUTBLK_HDR+len*(sizeof(LIS_SCALAR)+sizeof(LIS_INT)),"lis_ilutblk_row::row");
+		if( c==NULL )
+		{
+			LIS_SETERR_MEM(LIS_ILUTBLK_HDR+len*(sizeof(LIS_SCALAR)+sizeof(LIS_INT)));
+			return LIS_OUT_OF_MEMORY;
+		}
+		*(void **)c = a->head;
+		if( a->head==NULL ) a->tail = c;
+		a->head = c;
+		*value = (LIS_SCALAR *)(c+LIS_ILUTBLK_HDR);
+		*index = (LIS_INT *)(c+LIS_ILUTBLK_HDR+len*sizeof(LIS_SCALAR));
 		return LIS_SUCCESS;
 	}
 	if( a->cv==NULL || a->used+len>a->csz )
@@ -154,7 +176,7 @@ static LIS_INT lis_ilutblk_bfs(
 	return tail-from;
 }
 
-/* -ilut_blk_rcm 1 reorders the rows of each block by reverse Cuthill-McKee;
+/* -ilut_blk_rcm 1 (ILUT) or -ilu_blk_rcm 1 (ILU(k)) reorders the rows of each block by reverse Cuthill-McKee;
  * otherwise every block keeps its natural row order. */
 static void lis_ilutblk_order(LIS_MATRIX A, LIS_INT nprocs, LIS_INT rcm, LIS_INT *perm, LIS_INT *pos)
 {
@@ -518,9 +540,255 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 	return LIS_SUCCESS;
 }
 
+/* ILU(k) of block p, row by row (IKJ), as the OpenMP ILU(k) of Lis 2.1.15 (lis_precon_iluk.c) did for
+ * the rows of one thread. The symbolic step keeps a fill entry when its level is at most levfill and
+ * stores the pattern of the row; the numeric step computes the values on that pattern. With both steps
+ * a row is completed before the next one starts. The levels of the U rows are kept only while the
+ * block is factorized (and not at all for ILU(0), where no fill is kept). */
 #undef __FUNC__
-#define __FUNC__ "lis_precon_create_ilutblk"
-LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL budget)
+#define __FUNC__ "lis_ilukblk_factor"
+static LIS_INT lis_ilukblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
+{
+	LIS_INT err;
+	LIS_INT j,k,l,g,is,ie,ro,nl,col,incl,incu,jpiv,jmin,kmin,it,ip,jpos,jrow,unz;
+	/* lvp/lv (the levels of the U rows) are private to this call: plain malloc, not the lis_malloc registry */
+	LIS_INT n,nmax,levfill,*perm,*pos,*tj,*ti,*lev,*lvp,*lv,*uidx,*lidx;
+	size_t lvn,lvcap;
+	LIS_SCALAR d,fact,*diag,*lval,*uval,*urow;
+	LIS_REAL rt;
+	LIS_MATRIX A;
+	LIS_MATRIX_ILU L,U;
+
+	A       = f->A;
+	L       = f->L;
+	U       = f->U;
+	n       = f->n;
+	nmax    = f->nmax;
+	levfill = f->levfill;
+	perm    = f->perm;
+	pos     = f->pos;
+	diag    = f->diag;
+	LIS_GET_ISIE(p,f->nprocs,n,is,ie);
+	ro  = f->bptr[p];
+	nl  = f->bptr[p+1]-ro;
+	ti  = &f->iw[(size_t)p*nmax];
+	/* the numeric step alone (lis_precon_update_ilukblk) has only iw */
+	tj  = f->jbuf ? &f->jbuf[(size_t)p*nmax] : NULL;
+	lev = f->wn ? (LIS_INT *)&f->wn[(size_t)p*nmax] : NULL;
+	lvp = NULL;
+	lv  = NULL;
+	lvn = 0;
+	lvcap = 0;
+	err = LIS_SUCCESS;
+
+	if( (f->mode & LIS_ILUKBLK_SYMBOLIC) && levfill>0 )
+	{
+		lvp = (LIS_INT *)malloc((nl+1)*sizeof(LIS_INT));
+		if( lvp==NULL ) return LIS_OUT_OF_MEMORY;
+		lvp[0] = 0;
+	}
+
+	for(l=0;l<nl;l++) ti[l] = -1;
+
+	for(l=0;l<nl;l++)
+	{
+		g = perm[is+l];
+		if( f->mode & LIS_ILUKBLK_SYMBOLIC )
+		{
+			incl = 0;
+			incu = l;
+			for(j=A->ptr[g];j<A->ptr[g+1];j++)
+			{
+				col = A->index[j];
+				if( col>=n ) continue;
+				col = pos[col];
+				if( col<is || col>=ie ) continue;
+				col -= is;
+				if( col==l ) continue;
+				/* A repeated off-diagonal column would overrun the row scratch */
+				if( ti[col]!=-1 ) { err = LIS_ERR_ILL_ARG; goto out; }
+				if( col<l )
+				{
+					tj[incl]  = col;
+					lev[incl] = 0;
+					ti[col]   = incl++;
+				}
+				else
+				{
+					tj[incu]  = col;
+					lev[incu] = 0;
+					ti[col]   = incu++;
+				}
+			}
+
+			jpiv = -1;
+			while( ++jpiv < incl )
+			{
+				k = tj[jpiv];
+				kmin = k;
+				jmin = jpiv;
+				for(j=jpiv+1;j<incl;j++)
+				{
+					if( tj[j]<kmin )
+					{
+						kmin = tj[j];
+						jmin = j;
+					}
+				}
+				if( jmin!=jpiv )
+				{
+					tj[jpiv] = kmin;
+					tj[jmin] = k;
+					ti[kmin] = jpiv;
+					ti[k]    = jmin;
+					j = lev[jpiv];
+					lev[jpiv] = lev[jmin];
+					lev[jmin] = j;
+					k = kmin;
+				}
+				/* every fill entry has a level of at least 1 */
+				if( levfill==0 ) continue;
+
+				unz  = U->nnz[ro+k];
+				uidx = U->index[ro+k];
+				for(j=0;j<unz;j++)
+				{
+					col = uidx[j]-ro;
+					it  = lv[lvp[k]+j] + lev[jpiv] + 1;
+					if( it > levfill ) continue;
+					ip = ti[col];
+					if( ip==-1 )
+					{
+						if( col < l )
+						{
+							tj[incl]  = col;
+							lev[incl] = it;
+							ti[col]   = incl++;
+						}
+						else if( col > l )
+						{
+							tj[incu]  = col;
+							lev[incu] = it;
+							ti[col]   = incu++;
+						}
+					}
+					else
+					{
+						lev[ip] = _min(lev[ip],it);
+					}
+				}
+			}
+			for(j=0;j<incl;j++) ti[tj[j]] = -1;
+			for(j=l;j<incu;j++) ti[tj[j]] = -1;
+
+			L->nnz[ro+l] = incl;
+			err = lis_ilutblk_row(&f->la[p],incl,&L->index[ro+l],&L->value[ro+l]);
+			if( err ) goto out;
+			for(j=0;j<incl;j++) L->index[ro+l][j] = ro + tj[j];
+
+			k = incu-l;
+			U->nnz[ro+l] = k;
+			err = lis_ilutblk_row(&f->ua[p],k,&U->index[ro+l],&U->value[ro+l]);
+			if( err ) goto out;
+			for(j=0;j<k;j++) U->index[ro+l][j] = ro + tj[l+j];
+
+			if( lvp )
+			{
+				if( lvn+(size_t)k>lvcap )
+				{
+					size_t cap = _max(2*lvcap,lvn+(size_t)k+1024);
+					LIS_INT *t = (LIS_INT *)realloc(lv,cap*sizeof(LIS_INT));
+					if( t==NULL ) { err = LIS_OUT_OF_MEMORY; goto out; }
+					lv    = t;
+					lvcap = cap;
+				}
+				memcpy(&lv[lvn],&lev[l],k*sizeof(LIS_INT));
+				lvn += k;
+				lvp[l+1] = (LIS_INT)lvn;
+			}
+		}
+
+		if( f->mode & LIS_ILUKBLK_NUMERIC )
+		{
+			lidx = L->index[ro+l];
+			lval = L->value[ro+l];
+			uidx = U->index[ro+l];
+			uval = U->value[ro+l];
+			for(j=0;j<L->nnz[ro+l];j++)
+			{
+				ti[lidx[j]-ro] = j;
+				lval[j] = 0;
+			}
+			ti[l] = l;
+			d = 0;
+			for(j=0;j<U->nnz[ro+l];j++)
+			{
+				ti[uidx[j]-ro] = j;
+				uval[j] = 0;
+			}
+
+			for(j=A->ptr[g];j<A->ptr[g+1];j++)
+			{
+				col = A->index[j];
+				if( col>=n ) continue;
+				col = pos[col];
+				if( col<is || col>=ie ) continue;
+				col -= is;
+				jpos = ti[col];
+				if( jpos==-1 ) continue;	/* not in the pattern (a refactorization with a new pattern) */
+				if( col<l )       lval[jpos] = A->value[j];
+				else if( col==l ) d = A->value[j];
+				else              uval[jpos] = A->value[j];
+			}
+
+			for(j=0;j<L->nnz[ro+l];j++)
+			{
+				jrow = lidx[j]-ro;
+				lval[j] *= diag[ro+jrow];
+				fact = lval[j];
+
+				unz  = U->nnz[ro+jrow];
+				urow = U->value[ro+jrow];
+				for(k=0;k<unz;k++)
+				{
+					col  = U->index[ro+jrow][k]-ro;
+					jpos = ti[col];
+					if( jpos==-1 ) continue;
+					if( col<l )       lval[jpos] -= fact * urow[k];
+					else if( col==l ) d -= fact * urow[k];
+					else              uval[jpos] -= fact * urow[k];
+				}
+			}
+
+			for(j=0;j<L->nnz[ro+l];j++) ti[lidx[j]-ro] = -1;
+			ti[l] = -1;
+			for(j=0;j<U->nnz[ro+l];j++) ti[uidx[j]-ro] = -1;
+
+			diag[ro+l] = 1.0 / d;
+			rt = fabs(diag[ro+l]);
+			if( !(rt>0.0) || !isfinite((double)rt) || !isfinite((double)fabs(d)) )
+			{
+				#ifdef _OPENMP
+				#pragma omp critical(lis_ilutblk_bad)
+				#endif
+				if( f->bad<0 || g<f->bad ) f->bad = g;
+				err = LIS_BREAKDOWN;
+				goto out;
+			}
+		}
+	}
+
+out:
+	free(lvp);
+	free(lv);
+	return err;
+}
+
+/* Block-Jacobi factorization shared by ILUT (levfill<0, with the overlap of ILUT-RAS when budget>0)
+ * and ILU(levfill) (mode: the LIS_ILUKBLK_* steps to run). */
+#undef __FUNC__
+#define __FUNC__ "lis_ilublk_create"
+static LIS_INT lis_ilublk_create(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL budget, LIS_INT levfill, LIS_INT mode)
 {
 	LIS_INT	err;
 	LIS_INT	i,j,k,p,g,is,ie,nl,nprocs,nmax,ntot,n,lfil,csz;
@@ -549,12 +817,16 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		requested_fill = n ? ((double)A->nnz/(2.0*n))*(double)m : 0.0;
 		nprocs = 1;
 	#endif
+	if( levfill>=0 ) requested_fill = 0.0;	/* the rate is an ILUT option */
 	if( !isfinite(requested_fill) || requested_fill<0.0 ) return LIS_ERR_ILL_ARG;
 	/* A row keeps at most n entries; this also avoids an out-of-range cast */
 	lfil = requested_fill>=(double)n ? n : (LIS_INT)requested_fill;
-	f.nprocs = nprocs;
-	f.bad    = -1;
-	f.lfil   = lfil;
+	if( levfill>=0 ) lfil = 0;
+	f.nprocs  = nprocs;
+	f.bad     = -1;
+	f.lfil    = lfil;
+	f.levfill = levfill;
+	f.mode    = mode;
 
 	if( n<0 || (size_t)n>SIZE_MAX/(2*sizeof(LIS_INT)) ) return LIS_OUT_OF_MEMORY;
 	perm = (LIS_INT *)lis_malloc(2*(size_t)n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
@@ -565,7 +837,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	}
 	f.perm = perm;
 	f.pos  = &perm[n];
-	lis_ilutblk_order(A,nprocs,solver->ilut_blk_rcm,f.perm,f.pos);
+	lis_ilutblk_order(A,nprocs,levfill<0 ? solver->ilut_blk_rcm : solver->ilu_blk_rcm,f.perm,f.pos);
 
 	bptr = (LIS_INT *)lis_malloc((nprocs+1)*sizeof(LIS_INT),"lis_precon_create_ilutblk::bptr");
 	if( bptr==NULL )
@@ -736,7 +1008,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	#endif
 	for(p=0;p<nprocs;p++)
 	{
-		LIS_INT e = lis_ilutblk_factor(&f,p);
+		LIS_INT e = levfill<0 ? lis_ilutblk_factor(&f,p) : lis_ilukblk_factor(&f,p);
 		if( e )
 		{
 			#ifdef _OPENMP
@@ -756,15 +1028,15 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	{
 		if( err==LIS_BREAKDOWN )
 		{
-			LIS_SETERR1(LIS_BREAKDOWN,"ILUT: zero or non-finite pivot at row %D (0-based)\n",f.bad);
+			LIS_SETERR2(LIS_BREAKDOWN,"%s: zero or non-finite pivot at row %D (0-based)\n",levfill<0?"ILUT":"ILU",f.bad);
 		}
 		else if( err==LIS_ERR_ILL_ARG )
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"ILUT: duplicate off-diagonal entry in a block row\n");
+			LIS_SETERR1(LIS_ERR_ILL_ARG,"%s: duplicate off-diagonal entry in a block row\n",levfill<0?"ILUT":"ILU");
 		}
 		else
 		{
-			LIS_SETERR(LIS_ERR_OUT_OF_MEMORY,"ILUT: out of memory while factorizing the blocks\n");
+			LIS_SETERR1(LIS_ERR_OUT_OF_MEMORY,"%s: out of memory while factorizing the blocks\n",levfill<0?"ILUT":"ILU");
 		}
 		goto fail;
 	}
@@ -810,6 +1082,90 @@ fail:
 	lis_matrix_ilu_destroy(U);
 	lis_vector_destroy(D);
 	lis_vector_destroy(temp);
+	return err;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_ilutblk"
+LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL budget)
+{
+	return lis_ilublk_create(solver,precon,budget,-1,0);
+}
+
+/* Block-Jacobi ILU(k) on CSR. With symbolic_only the pattern is built and the values are left to
+ * lis_precon_update_ilukblk (the precon reuse of lis_precon_psd_create / lis_precon_psd_update). */
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_ilukblk"
+LIS_INT lis_precon_create_ilukblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_INT symbolic_only)
+{
+	LIS_INT levfill;
+
+	levfill = solver->options[LIS_OPTIONS_FILL];
+	if( levfill<0 ) return LIS_ERR_ILL_ARG;
+	return lis_ilublk_create(solver,precon,0.0,levfill,
+		symbolic_only ? LIS_ILUKBLK_SYMBOLIC : (LIS_ILUKBLK_SYMBOLIC|LIS_ILUKBLK_NUMERIC));
+}
+
+/* Recomputes the values of a block ILU(k) on the pattern it has, from the CSR matrix solver->A
+ * (same size, same blocks and row order as when the pattern was built). */
+#undef __FUNC__
+#define __FUNC__ "lis_precon_update_ilukblk"
+LIS_INT lis_precon_update_ilukblk(LIS_SOLVER solver, LIS_PRECON precon)
+{
+	LIS_INT err,p,nmax,nprocs;
+	struct LIS_ILUTBLK_STRUCT f;
+
+	LIS_DEBUG_FUNC_IN;
+
+	if( precon->bptr==NULL || precon->bindex==NULL || precon->rptr!=NULL || precon->L==NULL || precon->U==NULL ||
+	    precon->D==NULL || solver->A->n!=precon->bptr[precon->nblk] ) return LIS_ERR_ILL_ARG;
+
+	memset(&f,0,sizeof(f));
+	nprocs    = precon->nblk;
+	f.A       = solver->A;
+	f.n       = solver->A->n;
+	f.L       = precon->L;
+	f.U       = precon->U;
+	f.diag    = precon->D->value;
+	f.nprocs  = nprocs;
+	f.bad     = -1;
+	f.levfill = solver->options[LIS_OPTIONS_FILL];
+	f.mode    = LIS_ILUKBLK_NUMERIC;
+	f.perm    = precon->bindex;
+	f.pos     = &precon->bindex[f.n];
+	f.bptr    = precon->bptr;
+	nmax = 0;
+	for(p=0;p<nprocs;p++) nmax = _max(nmax,precon->bptr[p+1]-precon->bptr[p]);
+	f.nmax = nmax;
+	f.iw = (LIS_INT *)lis_malloc(((size_t)nprocs*nmax+1)*sizeof(LIS_INT),"lis_precon_update_ilukblk::iw");
+	if( f.iw==NULL )
+	{
+		LIS_SETERR_MEM(((size_t)nprocs*nmax+1)*sizeof(LIS_INT));
+		return LIS_OUT_OF_MEMORY;
+	}
+
+	err = LIS_SUCCESS;
+	#ifdef _OPENMP
+	#pragma omp parallel for schedule(dynamic,1)
+	#endif
+	for(p=0;p<nprocs;p++)
+	{
+		LIS_INT e = lis_ilukblk_factor(&f,p);
+		if( e )
+		{
+			#ifdef _OPENMP
+			#pragma omp critical(lis_ilutblk_err)
+			#endif
+			if( err==LIS_SUCCESS || e==LIS_BREAKDOWN ) err = e;
+		}
+	}
+	lis_free(f.iw);
+	if( err==LIS_BREAKDOWN )
+	{
+		LIS_SETERR1(LIS_BREAKDOWN,"ILU: zero or non-finite pivot at row %D (0-based)\n",f.bad);
+	}
+
+	LIS_DEBUG_FUNC_OUT;
 	return err;
 }
 

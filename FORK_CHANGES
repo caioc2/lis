@@ -53,6 +53,21 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    Changes LIS_PARAMS_LEN and LIS_PRECON_STRUCT: everything that includes lis.h
    must be rebuilt.
 
-7) Windows only, NOT a distribution change
+7) ILU(k): OpenMP block-Jacobi on the code of ILUT (src/precon/lis_precon_ilutblk.c,
+   hooks in lis_precon_iluk.c)
+   - ILU(k) on CSR (other formats except BSR/VBR are converted to CSR) runs on
+     the block code of 5): same blocks, chunked rows, block count fixed at build
+     time, per-block RCM set by its own option -ilu_blk_rcm 0|1 (default 1);
+   - with -ilu_blk_rcm 0 the factors are the ones of 2.1.15;
+   - the scratch of the factorization is one block per thread, not n per
+     thread (2.1.15 allocated nprocs x n for levls and jbuf);
+   - lis_precon_psd_create/lis_precon_psd_update build the pattern once and
+     recompute the values;
+   - a zero or non-finite pivot makes the factorization fail with LIS_BREAKDOWN
+     (2.1.15 went on with an infinite diagonal).
+   BSR and VBR keep the code of 2.1.15. The old CSR ILUT and ILU(k) code,
+   unreachable after 5) and 7), is removed.
+
+8) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.
