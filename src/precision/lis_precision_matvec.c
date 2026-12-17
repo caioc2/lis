@@ -510,6 +510,216 @@ void lis_matvech_csr_mp2(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 			}
 	}
 }
+/* Rows is..ie-1 of the fused quad product y = A*x, yt = A^T*xt. Each row of
+   A*x is computed with the operations of lis_matvec_csr_mp (or _mp2 with
+   USE_FMA2_SSE2), so y is the same; then the row is read again from cache to
+   add its terms to yt (owned columns ys..ye-1) or to the left (lo..ys-1) and
+   right (ye..) windows (w,wlo). */
+static void lis_matvec_matvech_csr_mp_part(LIS_MATRIX A, LIS_INT is, LIS_INT ie, LIS_INT ys, LIS_INT ye, LIS_INT lo,
+                                           LIS_SCALAR *winh, LIS_SCALAR *winl, LIS_INT offl, LIS_INT offr,
+                                           LIS_VECTOR X, LIS_VECTOR Y, LIS_VECTOR Xt, LIS_VECTOR Yt)
+{
+	LIS_INT i,j,jj,p,rs,re;
+	LIS_INT *ptr,*ind;
+	LIS_SCALAR *val,*ph,*pl;
+	LIS_SCALAR *x,*xl,*y,*yl,*xt,*xtl,*yt,*ytl;
+	#ifdef USE_FMA2_SSE2
+		LIS_INT j0,j1;
+		LIS_QUAD_PD tt;
+	#endif
+	LIS_QUAD_DECLAR;
+
+	x   = X->value;  xl  = X->value_lo;
+	y   = Y->value;  yl  = Y->value_lo;
+	xt  = Xt->value; xtl = Xt->value_lo;
+	yt  = Yt->value; ytl = Yt->value_lo;
+	for(i=is;i<ie;i++)
+	{
+		/* y[i] */
+		#ifndef USE_FMA2_SSE2
+		if( A->is_splited )
+		{
+			#ifndef USE_SSE2
+				LIS_QUAD_MULD(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+			#else
+				LIS_QUAD_MULD_SSE2(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+			#endif
+		}
+		else
+		{
+			y[i] = yl[i] = 0.0;
+		}
+		for(p=0;p<(A->is_splited ? 2 : 1);p++)
+		{
+			ptr = A->is_splited ? (p==0 ? A->L->ptr   : A->U->ptr)   : A->ptr;
+			ind = A->is_splited ? (p==0 ? A->L->index : A->U->index) : A->index;
+			val = A->is_splited ? (p==0 ? A->L->value : A->U->value) : A->value;
+			for(j=ptr[i];j<ptr[i+1];j++)
+			{
+				jj = ind[j];
+				#ifndef USE_SSE2
+					LIS_QUAD_FMAD(y[i],yl[i],y[i],yl[i],x[jj],xl[jj],val[j]);
+				#else
+					LIS_QUAD_FMAD_SSE2(y[i],yl[i],y[i],yl[i],x[jj],xl[jj],val[j]);
+				#endif
+			}
+		}
+		#else
+		if( A->is_splited )
+		{
+			#ifndef USE_SSE2
+				LIS_QUAD_MULD(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+			#else
+				LIS_QUAD_MULD_SSE2(y[i],yl[i],x[i],xl[i],A->D->value[i]);
+			#endif
+			tt.hi[0] = tt.hi[1] = tt.lo[0] = tt.lo[1] = 0.0;
+			for(p=0;p<2;p++)
+			{
+				ptr = p==0 ? A->L->ptr   : A->U->ptr;
+				ind = p==0 ? A->L->index : A->U->index;
+				val = p==0 ? A->L->value : A->U->value;
+				rs = ptr[i];
+				re = ptr[i+1];
+				for(j=rs;j<re-1;j+=2)
+				{
+					j0 = ind[j+0];
+					j1 = ind[j+1];
+					#ifdef USE_SSE2
+						LIS_QUAD_FMAD2_SSE2_LDSD(tt.hi[0],tt.lo[0],tt.hi[0],tt.lo[0],x[j0],xl[j0],x[j1],xl[j1],val[j]);
+					#endif
+				}
+				for(;j<re;j++)
+				{
+					j0 = ind[j+0];
+					#ifdef USE_SSE2
+						LIS_QUAD_FMAD_SSE2(y[i],yl[i],y[i],yl[i],x[j0],xl[j0],val[j]);
+					#endif
+				}
+			}
+			#ifdef USE_SSE2
+				LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],tt.hi[0],tt.lo[0]);
+				LIS_QUAD_ADD_SSE2(y[i],yl[i],y[i],yl[i],tt.hi[1],tt.lo[1]);
+			#endif
+		}
+		else
+		{
+			tt.hi[0] = tt.hi[1] = tt.lo[0] = tt.lo[1] = 0.0;
+			rs = A->ptr[i];
+			re = A->ptr[i+1];
+			for(j=rs;j<re-1;j+=2)
+			{
+				j0 = A->index[j+0];
+				j1 = A->index[j+1];
+				#ifdef USE_SSE2
+					LIS_QUAD_FMAD2_SSE2_LDSD(tt.hi[0],tt.lo[0],tt.hi[0],tt.lo[0],x[j0],xl[j0],x[j1],xl[j1],A->value[j]);
+				#endif
+			}
+			#ifdef USE_SSE2
+				LIS_QUAD_ADD_SSE2(y[i],yl[i],tt.hi[0],tt.lo[0],tt.hi[1],tt.lo[1]);
+			#endif
+			for(;j<re;j++)
+			{
+				j0 = A->index[j+0];
+				#ifdef USE_SSE2
+					LIS_QUAD_FMAD_SSE2(y[i],yl[i],y[i],yl[i],x[j0],xl[j0],A->value[j]);
+				#endif
+			}
+		}
+		#endif
+
+		/* terms of row i in yt */
+		for(p=0;p<(A->is_splited ? 2 : 1);p++)
+		{
+			ptr = A->is_splited ? (p==0 ? A->L->ptr   : A->U->ptr)   : A->ptr;
+			ind = A->is_splited ? (p==0 ? A->L->index : A->U->index) : A->index;
+			val = A->is_splited ? (p==0 ? A->L->value : A->U->value) : A->value;
+			for(j=ptr[i];j<ptr[i+1];j++)
+			{
+				jj = ind[j];
+				if( jj<ys )      { ph = &winh[offl+jj-lo]; pl = &winl[offl+jj-lo]; }
+				else if( jj<ye ) { ph = &yt[jj];         pl = &ytl[jj]; }
+				else             { ph = &winh[offr+jj-ye]; pl = &winl[offr+jj-ye]; }
+				#ifndef USE_SSE2
+					LIS_QUAD_FMAD(*ph,*pl,*ph,*pl,xt[i],xtl[i],val[j]);
+				#else
+					LIS_QUAD_FMAD_SSE2(*ph,*pl,*ph,*pl,xt[i],xtl[i],val[j]);
+				#endif
+			}
+		}
+	}
+}
+
+/* Sets yt[is..ie-1] to its starting value: 0, or D^T*xt for a split matrix */
+static void lis_matvec_matvech_csr_mp_init(LIS_MATRIX A, LIS_INT is, LIS_INT ie, LIS_VECTOR Xt, LIS_VECTOR Yt)
+{
+	LIS_INT i;
+	LIS_SCALAR *xt,*xtl,*yt,*ytl;
+	LIS_QUAD_DECLAR;
+
+	xt  = Xt->value; xtl = Xt->value_lo;
+	yt  = Yt->value; ytl = Yt->value_lo;
+	for(i=is;i<ie;i++)
+	{
+		if( A->is_splited )
+		{
+			#ifndef USE_SSE2
+				LIS_QUAD_MULD(yt[i],ytl[i],xt[i],xtl[i],A->D->value[i]);
+			#else
+				LIS_QUAD_MULD_SSE2(yt[i],ytl[i],xt[i],xtl[i],A->D->value[i]);
+			#endif
+		}
+		else
+		{
+			yt[i] = ytl[i] = 0.0;
+		}
+	}
+}
+
+/* Quad y = A*x and yt = A^T*xt reading the CSR matrix A once. y is the one
+   of lis_matvec_csr_mp(2); yt matches lis_matvech_csr_mp(2) up to the order
+   of the sums. The vectors must be different. */
+LIS_INT lis_matvec_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y, LIS_VECTOR Xt, LIS_VECTOR Yt)
+{
+	LIS_INT n,np;
+	#ifdef _OPENMP
+		LIS_INT k,nprocs;
+		LIS_MATVECH_CACHE *c;
+	#endif
+
+	n  = A->n;
+	np = A->np;
+
+	#ifdef _OPENMP
+	nprocs = omp_get_max_threads();
+	c = lis_matvech_csr_cache(A,nprocs,1);
+	if( c!=NULL )
+	{
+		#pragma omp parallel private(k)
+		{
+			#pragma omp for schedule(static,1)
+			for(k=0;k<nprocs;k++)
+			{
+				LIS_INT ys = c->ys[k], ye = c->ys[k+1], ie = ye<n ? ye : n;
+				lis_matvech_cache_zero(c,k,1);
+				lis_matvec_matvech_csr_mp_init(A,ys,ye,Xt,Yt);
+				lis_matvec_matvech_csr_mp_part(A,ys,ie,ys,ye,c->lo[k],c->w,c->wl,c->offl[k],c->offr[k],X,Y,Xt,Yt);
+			}
+			/* implicit barrier: all windows are complete */
+			#pragma omp for schedule(static,1)
+			for(k=0;k<nprocs;k++)
+			{
+				lis_matvech_cache_reduce(c,k,Yt->value,Yt->value_lo);
+			}
+		}
+		return LIS_SUCCESS;
+	}
+	/* Out of memory for the windows: one serial part */
+	#endif
+
+	lis_matvec_matvech_csr_mp_init(A,0,np,Xt,Yt);
+	lis_matvec_matvech_csr_mp_part(A,0,n,0,np,0,NULL,NULL,0,0,X,Y,Xt,Yt);
+	return LIS_SUCCESS;
+}
 #endif
 
 #ifdef USE_QUAD_PRECISION

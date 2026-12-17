@@ -435,6 +435,101 @@ LIS_INT lis_matvech(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y)
 }
 
 
+/* y = A*x and yt = A^H*xt. A CSR matrix is read once (double or quad); for
+   the other formats, or vectors that share storage, this is lis_matvec
+   followed by lis_matvech. As in lis_matvec and lis_matvech, the precision
+   is the one of X and Xt. */
+#undef __FUNC__
+#define __FUNC__ "lis_matvec_matvech"
+LIS_INT lis_matvec_matvech(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y, LIS_VECTOR Xt, LIS_VECTOR Yt)
+{
+	LIS_INT err,quad,fused;
+	#ifdef USE_MPI
+		LIS_SCALAR *x;
+	#endif
+
+	LIS_DEBUG_FUNC_IN;
+
+	quad  = X->precision!=LIS_PRECISION_DEFAULT;
+	fused = A->matrix_type==LIS_MATRIX_CSR &&
+	        quad==(Xt->precision!=LIS_PRECISION_DEFAULT) &&
+	        X!=Y && X!=Yt && Xt!=Y && Xt!=Yt && Y!=Yt &&
+	        X->value!=Y->value && X->value!=Yt->value && Xt->value!=Y->value &&
+	        Xt->value!=Yt->value && Y->value!=Yt->value;
+	if( quad )
+	{
+		#ifdef USE_QUAD_PRECISION
+			fused = fused && Y->value_lo!=NULL && Yt->value_lo!=NULL;
+		#else
+			fused = LIS_FALSE;
+		#endif
+	}
+	if( !fused )
+	{
+		err = lis_matvec(A,X,Y);
+		if( err ) return err;
+		err = lis_matvech(A,Xt,Yt);
+		LIS_DEBUG_FUNC_OUT;
+		return err;
+	}
+
+	#ifdef USE_MPI
+		/* the ghost entries of X, and room for the ghost entries of Yt that
+		   are sent to their owners afterwards */
+		x = X->value;
+		if( !quad )
+		{
+			LIS_MATVEC_SENDRECV;
+		}
+		#ifdef USE_QUAD_PRECISION
+		else
+		{
+			lis_send_recv_mp(A->commtable,X);
+		}
+		#endif
+		if( (A->np+A->pad)>(Yt->np+Yt->pad) )
+		{
+			Yt->value = (LIS_SCALAR *)lis_realloc(Yt->value,(A->np+A->pad)*sizeof(LIS_SCALAR));
+			if( Yt->value==NULL )
+			{
+				LIS_SETERR_MEM((A->np+A->pad)*sizeof(LIS_SCALAR));
+				return LIS_ERR_OUT_OF_MEMORY;
+			}
+			Yt->np  = A->np;
+			Yt->pad = A->pad;
+		}
+	#endif
+
+	err = LIS_SUCCESS;
+	if( quad )
+	{
+		#ifdef USE_QUAD_PRECISION
+			err = lis_matvec_matvech_csr_mp(A,X,Y,Xt,Yt);
+		#endif
+	}
+	else
+	{
+		err = lis_matvec_matvech_csr(A,X->value,Y->value,Xt->value,Yt->value);
+	}
+	if( err ) return err;
+
+	#ifdef USE_MPI
+		if( !quad )
+		{
+			lis_reduce(A->commtable,Yt->value);
+		}
+		#ifdef USE_QUAD_PRECISION
+		else
+		{
+			lis_reduce_mp(A->commtable,Yt);
+		}
+		#endif
+	#endif
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matvec_optimize"
 LIS_INT lis_matvec_optimize(LIS_MATRIX A, LIS_INT *matrix_type_maxperf)

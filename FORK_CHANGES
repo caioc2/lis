@@ -80,6 +80,19 @@ Changes of this fork on the official Lis 2.1.15 (upstream master, commit 816866c
    matrix. Adds mvh_cache to LIS_MATRIX and LIS_MATRIX_ILU: everything that
    includes lis.h must be rebuilt.
 
-9) Windows only, NOT a distribution change
+9) BiCG reads A once per iteration: lis_matvec_matvech (src/matvec/lis_matvec.c,
+   lis_matvec_csr.c, src/precision/lis_precision_matvec.c,
+   src/solver/lis_solver_bicg.c)
+   New public call lis_matvec_matvech(A,x,y,xt,yt): y = A*x and yt = A^H*xt in one
+   pass over A. CSR (double and quad, with or without OpenMP) has a fused kernel
+   that uses the windows of item 8; with MPI the ghost entries of x are received
+   before and the ghost entries of yt sent after, as in lis_matvec/lis_matvech.
+   Other formats and vectors that share storage fall back to lis_matvec followed
+   by lis_matvech. lis_bicg, lis_bicg_quad
+   and lis_bicg_switch use it. For CSR in double precision y and yt are the ones
+   of the two separate calls bit for bit; in quad, y is, and yt is up to the order
+   of the sums for a split matrix.
+
+10) Windows only, NOT a distribution change
    The Windows makefile needs "Win32.Mak" (from the Windows 7.1A SDK), which newer
    MSVC versions no longer install. Copy it where Lis can find it.

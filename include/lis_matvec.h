@@ -103,6 +103,8 @@ extern "C"
 
 	extern void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[]);
 	extern void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[]);  
+	extern LIS_INT lis_matvec_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[], LIS_SCALAR xt[], LIS_SCALAR yt[]);
+	extern LIS_INT lis_matvec_matvech_csr_mp(LIS_MATRIX A, LIS_VECTOR X, LIS_VECTOR Y, LIS_VECTOR Xt, LIS_VECTOR Yt);
 	extern void lis_matvech_csr_cache_free(LIS_MATRIX A);
 	extern LIS_MATVECH_CACHE *lis_matvech_csr_cache(LIS_MATRIX A, LIS_INT nprocs, LIS_INT quad);
 	extern LIS_MATVECH_CACHE *lis_matvech_cache_create(LIS_INT n, LIS_INT np, LIS_INT nprocs);

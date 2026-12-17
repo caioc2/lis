@@ -138,7 +138,7 @@ LIS_INT lis_bicg_malloc_work(LIS_SOLVER solver)
 LIS_INT lis_bicg(LIS_SOLVER solver)
 {
 	LIS_Comm comm;
-	LIS_MATRIX A,Ah;
+	LIS_MATRIX A;
 	LIS_VECTOR x;
 	LIS_VECTOR r,rtld, z,ztld,p, ptld, q, qtld;
 	LIS_SCALAR alpha, beta, rho, rho_old, tmpdot1;
@@ -151,7 +151,6 @@ LIS_INT lis_bicg(LIS_SOLVER solver)
 	comm = LIS_COMM_WORLD;
 
 	A       = solver->A;
-	Ah      = solver->A;
 	x       = solver->x;
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
@@ -218,10 +217,8 @@ LIS_INT lis_bicg(LIS_SOLVER solver)
 		/* q    = A   * p    */
 		/* qtld = A^H * ptld */
 		lis_vector_xpay(z,beta,p);
-		lis_matvec(A,p,q);
-
 		lis_vector_xpay(ztld,conj(beta),ptld);
-		lis_matvech(Ah,ptld,qtld);
+		lis_matvec_matvech(A,p,q,ptld,qtld);
 
 		
 		/* tmpdot1 = <ptld,q> */
@@ -303,7 +300,7 @@ LIS_INT lis_bicg(LIS_SOLVER solver)
 LIS_INT lis_bicg_quad(LIS_SOLVER solver)
 {
 	LIS_Comm comm;  
-	LIS_MATRIX A,Ah;
+	LIS_MATRIX A;
 	LIS_VECTOR x;
 	LIS_VECTOR r,rtld, z,ztld,p, ptld, q, qtld;
 	LIS_QUAD_PTR alpha, beta, rho, rho_old, tmpdot1;
@@ -316,7 +313,6 @@ LIS_INT lis_bicg_quad(LIS_SOLVER solver)
 	comm = LIS_COMM_WORLD;
 
 	A       = solver->A;
-	Ah      = solver->A;
 	x       = solver->x;
 	maxiter = solver->options[LIS_OPTIONS_MAXITER];
 	output  = solver->options[LIS_OPTIONS_OUTPUT];
@@ -389,10 +385,8 @@ LIS_INT lis_bicg_quad(LIS_SOLVER solver)
 		/* q    = A   * p    */
 		/* qtld = A^H * ptld */
 		lis_vector_xpayex_mmm(z,beta,p);
-		lis_matvec(A,p,q);
-
 		lis_vector_xpayex_mmm(ztld,beta,ptld);
-		lis_matvech(Ah,ptld,qtld);
+		lis_matvec_matvech(A,p,q,ptld,qtld);
 
 		
 		/* tmpdot1 = <ptld,q> */
@@ -475,7 +469,7 @@ LIS_INT lis_bicg_quad(LIS_SOLVER solver)
 LIS_INT lis_bicg_switch(LIS_SOLVER solver)
 {
 	LIS_Comm comm;  
-	LIS_MATRIX A,Ah;
+	LIS_MATRIX A;
 	LIS_VECTOR x;
 	LIS_VECTOR r,rtld, z,ztld,p, ptld, q, qtld;
 	LIS_QUAD_PTR alpha, beta, rho, rho_old, tmpdot1;
@@ -489,7 +483,6 @@ LIS_INT lis_bicg_switch(LIS_SOLVER solver)
 	comm = LIS_COMM_WORLD;
 	
 	A       = solver->A;
-	Ah      = solver->A;
 	x        = solver->x;
 	maxiter  = solver->options[LIS_OPTIONS_MAXITER];
 	maxiter2 = solver->options[LIS_OPTIONS_SWITCH_MAXITER];
@@ -567,10 +560,8 @@ LIS_INT lis_bicg_switch(LIS_SOLVER solver)
 		/* q    = A   * p    */
 		/* qtld = A^H * ptld */
 		lis_vector_xpay(z,beta.hi[0],p);
-		lis_matvec(A,p,q);
-
 		lis_vector_xpay(ztld,beta.hi[0],ptld);
-		lis_matvech(Ah,ptld,qtld);
+		lis_matvec_matvech(A,p,q,ptld,qtld);
 
 		
 		/* tmpdot1 = <ptld,q> */
@@ -670,10 +661,8 @@ LIS_INT lis_bicg_switch(LIS_SOLVER solver)
 		/* q    = A   * p    */
 		/* qtld = A^H * ptld */
 		lis_vector_xpayex_mmm(z,beta,p);
-		lis_matvec(A,p,q);
-
 		lis_vector_xpayex_mmm(ztld,beta,ptld);
-		lis_matvech(Ah,ptld,qtld);
+		lis_matvec_matvech(A,p,q,ptld,qtld);
 
 		
 		/* tmpdot1 = <ptld,q> */

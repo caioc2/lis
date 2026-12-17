@@ -989,6 +989,7 @@ extern "C"
 
 	extern LIS_INT lis_matvec(LIS_MATRIX A, LIS_VECTOR x, LIS_VECTOR y);
 	extern LIS_INT lis_matvech(LIS_MATRIX A, LIS_VECTOR x, LIS_VECTOR y);  
+	extern LIS_INT lis_matvec_matvech(LIS_MATRIX A, LIS_VECTOR x, LIS_VECTOR y, LIS_VECTOR xt, LIS_VECTOR yt);
 
 /****************************/
 /* Array Operations         */

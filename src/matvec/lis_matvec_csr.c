@@ -365,6 +365,106 @@ void lis_matvech_csr_cache_free(LIS_MATRIX A)
 }
 #endif
 
+/* One part of y = A*x and yt = A^H*xt in a single pass over the rows is..ie-1
+   of A. The row product goes to y[i], which starts at its current value (0, or
+   D*x for a split matrix), so the sums are the ones of lis_matvec_csr. The
+   column terms go to yt (owned columns ys..ye-1) or to the left (lo..ys-1) and
+   right (ye..) windows, as in lis_matvech_csr_part. */
+static void lis_matvec_matvech_csr_part(LIS_INT is, LIS_INT ie, LIS_INT ys, LIS_INT ye, LIS_INT lo,
+                                        LIS_INT *ptr, LIS_INT *index, LIS_SCALAR *value,
+                                        LIS_SCALAR x[], LIS_SCALAR y[], LIS_SCALAR xt[], LIS_SCALAR yt[],
+                                        LIS_SCALAR *wl, LIS_SCALAR *wr)
+{
+	LIS_INT i,j,jj;
+	LIS_SCALAR a,t,s;
+
+	for(i=is;i<ie;i++)
+	{
+		t = y[i];
+		s = xt[i];
+		for(j=ptr[i];j<ptr[i+1];j++)
+		{
+			jj = index[j];
+			a  = value[j];
+			t += a * x[jj];
+			if( jj<ys )       wl[jj-lo] += conj(a) * s;
+			else if( jj<ye )  yt[jj]    += conj(a) * s;
+			else              wr[jj-ye] += conj(a) * s;
+		}
+		y[i] = t;
+	}
+}
+
+/* y = A*x and yt = A^H*xt reading A once. The results are the ones of
+   lis_matvec_csr and lis_matvech_csr. x, xt, y and yt must be different
+   arrays. */
+LIS_INT lis_matvec_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[], LIS_SCALAR xt[], LIS_SCALAR yt[])
+{
+	LIS_INT i,n,np;
+	#ifdef _OPENMP
+		LIS_INT k,nprocs;
+		LIS_MATVECH_CACHE *c;
+	#endif
+
+	n  = A->n;
+	np = A->np;
+
+	#ifdef _OPENMP
+	nprocs = omp_get_max_threads();
+	c = lis_matvech_csr_cache(A,nprocs,0);
+	if( c!=NULL )
+	{
+		#pragma omp parallel private(i,k)
+		{
+			#pragma omp for schedule(static,1)
+			for(k=0;k<nprocs;k++)
+			{
+				LIS_INT ys = c->ys[k], ye = c->ys[k+1], ie = ye<n ? ye : n;
+				LIS_SCALAR *wl = &c->w[c->offl[k]], *wr = &c->w[c->offr[k]];
+				lis_matvech_cache_zero(c,k,0);
+				if( A->is_splited )
+				{
+					for(i=ys;i<ie;i++) y[i] = A->D->value[i] * x[i];
+					for(i=ys;i<ye;i++) yt[i] = conj(A->D->value[i]) * xt[i];
+					lis_matvec_matvech_csr_part(ys,ie,ys,ye,c->lo[k],A->L->ptr,A->L->index,A->L->value,x,y,xt,yt,wl,wr);
+					lis_matvec_matvech_csr_part(ys,ie,ys,ye,c->lo[k],A->U->ptr,A->U->index,A->U->value,x,y,xt,yt,wl,wr);
+				}
+				else
+				{
+					for(i=ys;i<ie;i++) y[i] = 0.0;
+					for(i=ys;i<ye;i++) yt[i] = 0.0;
+					lis_matvec_matvech_csr_part(ys,ie,ys,ye,c->lo[k],A->ptr,A->index,A->value,x,y,xt,yt,wl,wr);
+				}
+			}
+			/* implicit barrier: all windows are complete */
+			#pragma omp for schedule(static,1)
+			for(k=0;k<nprocs;k++)
+			{
+				lis_matvech_cache_reduce(c,k,yt,NULL);
+			}
+		}
+		return LIS_SUCCESS;
+	}
+	/* Out of memory for the windows: one serial part */
+	#endif
+
+	/* One part that owns all of yt: no windows */
+	if( A->is_splited )
+	{
+		for(i=0;i<n;i++)  y[i] = A->D->value[i] * x[i];
+		for(i=0;i<np;i++) yt[i] = conj(A->D->value[i]) * xt[i];
+		lis_matvec_matvech_csr_part(0,n,0,np,0,A->L->ptr,A->L->index,A->L->value,x,y,xt,yt,NULL,NULL);
+		lis_matvec_matvech_csr_part(0,n,0,np,0,A->U->ptr,A->U->index,A->U->value,x,y,xt,yt,NULL,NULL);
+	}
+	else
+	{
+		for(i=0;i<n;i++)  y[i] = 0.0;
+		for(i=0;i<np;i++) yt[i] = 0.0;
+		lis_matvec_matvech_csr_part(0,n,0,np,0,A->ptr,A->index,A->value,x,y,xt,yt,NULL,NULL);
+	}
+	return LIS_SUCCESS;
+}
+
 void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT i,j,js,je,jj;
